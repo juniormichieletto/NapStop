@@ -106,13 +106,13 @@ fun MapContent(
             targetMarker.title = "Destination"
             mapView.overlays.add(targetMarker)
 
-            // Radius Polygon
+            // Radius Polygon - Brand primary blue family with ~15% fill and crisp boundary
             val polygon = Polygon(mapView)
             val currentRad = customRadius ?: dynamicRadius
             polygon.points = Polygon.pointsAsCircle(targetLocation, currentRad.toDouble())
-            polygon.fillColor = AndroidColor.argb(50, 255, 0, 0)
-            polygon.strokeColor = AndroidColor.argb(150, 255, 0, 0)
-            polygon.strokeWidth = 2f
+            polygon.fillColor = AndroidColor.argb(38, 52, 133, 247) // ~15% brand blue (#3485F7)
+            polygon.strokeColor = AndroidColor.argb(190, 52, 133, 247) // ~75% brand blue boundary
+            polygon.strokeWidth = 3f
             mapView.overlays.add(polygon)
         }
 

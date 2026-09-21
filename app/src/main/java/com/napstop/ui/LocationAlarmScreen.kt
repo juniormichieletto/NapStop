@@ -205,7 +205,8 @@ fun LocationAlarmScreen(
             displayResults = true
             focusManager.clearFocus()
             coroutineScope.launch {
-                val results = LocationSearchHelper.searchLocation(context, searchQuery)
+                val currentGeo = currentLocation?.let { GeoPoint(it.latitude, it.longitude) }
+                val results = LocationSearchHelper.searchLocation(context, searchQuery, currentGeo)
                 searchResults = results
                 isSearching = false
                 if (results.isNotEmpty()) {

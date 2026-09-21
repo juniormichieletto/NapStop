@@ -27,9 +27,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.DirectionsBus
+import androidx.compose.material.icons.filled.DirectionsTransit
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LocationCity
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tram
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +60,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.napstop.SearchResult
+import com.napstop.util.DestinationCategory
 
 /**
  * Modern Material 3 Transit Search Bar:
@@ -213,7 +220,10 @@ fun SearchLocationBar(
             }
         }
 
-        // Search Results Dropdown Card
+        // Search Results Dropdown Card with bounded screen height to prevent overflow
+        val configuration = LocalConfiguration.current
+        val maxDropdownHeight = (configuration.screenHeightDp * 0.48f).dp.coerceIn(240.dp, 440.dp)
+
         AnimatedVisibility(
             visible = displayResults && (isSearching || searchResults.isNotEmpty() || (query.isNotBlank() && !isSearching)),
             enter = fadeIn() + expandVertically(),
@@ -223,8 +233,8 @@ fun SearchLocationBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 8.dp)
-                    .heightIn(max = 280.dp)
-                    .shadow(10.dp, RoundedCornerShape(20.dp)),
+                    .heightIn(max = maxDropdownHeight)
+                    .shadow(12.dp, RoundedCornerShape(20.dp)),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
@@ -266,7 +276,9 @@ fun SearchLocationBar(
                         }
                     }
                     else -> {
-                        LazyColumn {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             items(searchResults) { result ->
                                 SearchResultItem(
                                     result = result,
@@ -292,10 +304,25 @@ private fun SearchResultItem(
     result: SearchResult,
     onClick: () -> Unit
 ) {
-    // Attempt to split result name into primary label and secondary locality
-    val parts = result.name.split(",", limit = 2)
-    val primaryText = parts[0].trim()
-    val secondaryText = parts.getOrNull(1)?.trim()
+    val primaryText = result.title.ifBlank { result.name.split(",").firstOrNull()?.trim() ?: "Location" }
+    val secondaryText = if (result.subtitle.isNotBlank()) {
+        result.subtitle
+    } else {
+        result.name.split(",").drop(1).joinToString(",").trim().ifBlank { null }
+    }
+
+    val iconVector = when (result.category) {
+        DestinationCategory.UNDERGROUND,
+        DestinationCategory.ELIZABETH_LINE,
+        DestinationCategory.DLR,
+        DestinationCategory.TRAIN_STATION -> Icons.Default.DirectionsTransit
+        DestinationCategory.BUS_STOP -> Icons.Default.DirectionsBus
+        DestinationCategory.TRAM_STOP -> Icons.Default.Tram
+        DestinationCategory.CITY -> Icons.Default.LocationCity
+        DestinationCategory.ADDRESS,
+        DestinationCategory.POSTCODE -> Icons.Default.Place
+        else -> Icons.Default.LocationOn
+    }
 
     Row(
         modifier = Modifier
@@ -312,7 +339,7 @@ private fun SearchResultItem(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = Icons.Default.LocationOn,
+                imageVector = iconVector,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp)
