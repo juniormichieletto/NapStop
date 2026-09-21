@@ -21,6 +21,7 @@ import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polygon
+import org.osmdroid.views.overlay.infowindow.InfoWindow
 
 /**
  * Isolated Map component wrapping the Osmdroid MapView with lifecycle handling,
@@ -82,6 +83,7 @@ fun MapContent(
     }
 
     LaunchedEffect(targetLocation, currentLocation, dynamicRadius, customRadius) {
+        InfoWindow.closeAllInfoWindowsOn(mapView)
         mapView.overlays.clear()
 
         // Map tap receiver
@@ -104,6 +106,8 @@ fun MapContent(
             targetMarker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
             targetMarker.icon = ContextCompat.getDrawable(context, R.drawable.ic_destination_pin)
             targetMarker.title = "Destination"
+            targetMarker.infoWindow = null
+            targetMarker.setOnMarkerClickListener { _, _ -> true }
             mapView.overlays.add(targetMarker)
 
             // Radius Polygon - Brand primary blue family with ~15% fill and crisp boundary
@@ -113,6 +117,7 @@ fun MapContent(
             polygon.fillColor = AndroidColor.argb(38, 52, 133, 247) // ~15% brand blue (#3485F7)
             polygon.strokeColor = AndroidColor.argb(190, 52, 133, 247) // ~75% brand blue boundary
             polygon.strokeWidth = 3f
+            polygon.infoWindow = null
             mapView.overlays.add(polygon)
         }
 
@@ -123,6 +128,8 @@ fun MapContent(
             currentMarker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
             currentMarker.icon = ContextCompat.getDrawable(context, R.drawable.ic_my_location_dot)
             currentMarker.title = "You"
+            currentMarker.infoWindow = null
+            currentMarker.setOnMarkerClickListener { _, _ -> true }
             mapView.overlays.add(currentMarker)
         }
 
