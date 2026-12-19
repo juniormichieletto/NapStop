@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.Button
@@ -61,6 +62,7 @@ fun SettingsSheet(
     onDismiss: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onDarkMapChange: (Boolean) -> Unit,
+    onShowJourneyTrailChange: (Boolean) -> Unit = {},
     onImperialUnitsChange: (Boolean) -> Unit,
     onAlertToneChange: (AlertTone) -> Unit,
     onVibrationPatternChange: (VibrationPattern) -> Unit,
@@ -253,6 +255,15 @@ fun SettingsSheet(
                 onCheckedChange = onDarkMapChange,
                 leadingIcon = Icons.Default.Map,
                 testTag = "toggle_dark_map"
+            )
+
+            SettingsToggleRow(
+                title = "Journey Breadcrumb Trail",
+                subtitle = "Show your passed path and checkpoints on the map during an active nap",
+                checked = settings.showJourneyTrail,
+                onCheckedChange = onShowJourneyTrailChange,
+                leadingIcon = Icons.Default.Route,
+                testTag = "toggle_journey_trail"
             )
 
             HorizontalDivider(

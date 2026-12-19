@@ -53,6 +53,7 @@ enum class VibrationPattern(val label: String, val timings: LongArray) {
 data class UserSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val darkMapEnabled: Boolean = true,
+    val showJourneyTrail: Boolean = true,
     val useImperialUnits: Boolean = false,
     val alertTone: AlertTone = AlertTone.GENTLE_CHIME,
     val vibrationPattern: VibrationPattern = VibrationPattern.HEARTBEAT,
@@ -74,6 +75,7 @@ class SettingsRepository(private val context: Context) {
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val DARK_MAP_ENABLED = booleanPreferencesKey("dark_map_enabled")
+        val SHOW_JOURNEY_TRAIL = booleanPreferencesKey("show_journey_trail")
         val USE_IMPERIAL_UNITS = booleanPreferencesKey("use_imperial_units")
         val ALERT_TONE = stringPreferencesKey("alert_tone")
         val VIBRATION_PATTERN = stringPreferencesKey("vibration_pattern")
@@ -98,6 +100,7 @@ class SettingsRepository(private val context: Context) {
             UserSettings(
                 themeMode = ThemeMode.fromName(prefs[Keys.THEME_MODE]),
                 darkMapEnabled = prefs[Keys.DARK_MAP_ENABLED] ?: true,
+                showJourneyTrail = prefs[Keys.SHOW_JOURNEY_TRAIL] ?: true,
                 useImperialUnits = prefs[Keys.USE_IMPERIAL_UNITS] ?: false,
                 alertTone = AlertTone.fromName(prefs[Keys.ALERT_TONE]),
                 vibrationPattern = VibrationPattern.fromName(prefs[Keys.VIBRATION_PATTERN]),
@@ -117,6 +120,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setDarkMapEnabled(enabled: Boolean) {
         context.napStopDataStore.edit { it[Keys.DARK_MAP_ENABLED] = enabled }
+    }
+
+    suspend fun setShowJourneyTrail(enabled: Boolean) {
+        context.napStopDataStore.edit { it[Keys.SHOW_JOURNEY_TRAIL] = enabled }
     }
 
     suspend fun setUseImperialUnits(useImperial: Boolean) {

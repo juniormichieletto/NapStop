@@ -1,6 +1,7 @@
 package com.napstop
 
 import android.location.Location
+import com.napstop.util.JourneyTrailRecorder
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.osmdroid.util.GeoPoint
 
@@ -42,6 +43,9 @@ object AppRepository {
     // The user's current location (updated by foreground/service)
     val currentLocation = MutableStateFlow<Location?>(null)
 
+    // Distance-filtered breadcrumb trail recorded during an active nap session
+    val journeyTrail = MutableStateFlow<List<GeoPoint>>(emptyList())
+
     // The dynamic radius in meters that we trigger the alarm on
     val dynamicRadius = MutableStateFlow(500f)
 
@@ -51,13 +55,35 @@ object AppRepository {
     // Latest persisted settings mirrored for non-Compose consumers (Service & AlarmController)
     val currentSettings = MutableStateFlow(UserSettings())
 
-    fun armAlarm(startDistanceMeters: Float?) {
+    fun armAlarm(
+        startDistanceMeters: Float?,
+        originPoint: GeoPoint? = currentLocation.value?.let { GeoPoint(it.latitude, it.longitude) }
+    ) {
         isAlarmActive.value = true
         isOledSleepMode.value = false
+        journeyTrail.value = if (originPoint != null) listOf(originPoint) else emptyList()
         alarmState.value = AlarmState.Armed(
             startDistanceMeters = startDistanceMeters,
             startedAtMillis = System.currentTimeMillis()
         )
+    }
+
+    fun recordTrailPoint(location: Location) {
+        if (!isAlarmActive.value) return
+        val accuracy = if (location.hasAccuracy()) location.accuracy else null
+        recordTrailGeoPoint(GeoPoint(location.latitude, location.longitude), accuracy)
+    }
+
+    fun recordTrailGeoPoint(point: GeoPoint, accuracyMeters: Float? = null) {
+        if (!isAlarmActive.value) return
+        val updated = JourneyTrailRecorder.appendPointIfValid(
+            existing = journeyTrail.value,
+            candidate = point,
+            accuracyMeters = accuracyMeters
+        )
+        if (updated !== journeyTrail.value) {
+            journeyTrail.value = updated
+        }
     }
 
     fun triggerRinging(isTestPreview: Boolean = false) {
@@ -88,6 +114,7 @@ object AppRepository {
     fun disarmAll() {
         isAlarmActive.value = false
         isOledSleepMode.value = false
+        journeyTrail.value = emptyList()
         alarmState.value = AlarmState.Idle
     }
 }

@@ -1,9 +1,13 @@
 package com.napstop.ui.components
 
+import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Point
+import android.graphics.RectF
 import android.location.Location
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -22,11 +26,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.napstop.R
+import com.napstop.util.JourneyTrailRecorder
 import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Overlay
 import org.osmdroid.views.overlay.Polygon
 import org.osmdroid.views.overlay.Polyline
 import org.osmdroid.views.overlay.infowindow.InfoWindow
@@ -50,11 +56,111 @@ private fun createMidnightMapColorFilter(): ColorMatrixColorFilter {
 }
 
 /**
+ * Lightweight single-pass Osmdroid Canvas overlay that renders:
+ * - The Start origin marker + subtle pill label where the active nap began.
+ * - Spaced passed breadcrumb checkpoint dots along the traveled route.
+ * Uses pre-allocated Paint/Point objects to avoid per-frame allocations while panning/zooming.
+ */
+private class BreadcrumbDotsOverlay(private val density: Float) : Overlay() {
+    var originPoint: GeoPoint? = null
+    var checkpointDots: List<GeoPoint> = emptyList()
+    var darkStyle: Boolean = true
+
+    private val screenPoint = Point()
+    private val pillRect = RectF()
+
+    private val dotOuterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val dotInnerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = AndroidColor.rgb(56, 189, 248) // Transit Sky #38BDF8
+    }
+    private val originHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = AndroidColor.argb(72, 56, 189, 248)
+    }
+    private val originCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = AndroidColor.WHITE
+    }
+    private val originStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f * density
+        color = AndroidColor.rgb(56, 189, 248)
+    }
+    private val labelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val labelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 10.5f * density
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
+    }
+
+    override fun draw(canvas: Canvas, mapView: MapView, shadow: Boolean) {
+        if (shadow) return
+        val projection = mapView.projection ?: return
+
+        dotOuterPaint.color = if (darkStyle) {
+            AndroidColor.rgb(11, 17, 26)
+        } else {
+            AndroidColor.WHITE
+        }
+        labelBgPaint.color = if (darkStyle) {
+            AndroidColor.argb(215, 15, 23, 35)
+        } else {
+            AndroidColor.argb(230, 255, 255, 255)
+        }
+        labelTextPaint.color = if (darkStyle) {
+            AndroidColor.rgb(226, 232, 240)
+        } else {
+            AndroidColor.rgb(15, 23, 42)
+        }
+
+        val outerDotRadius = 5.5f * density
+        val innerDotRadius = 3.5f * density
+
+        // 1. Draw spaced passed breadcrumb dots
+        for (dot in checkpointDots) {
+            projection.toPixels(dot, screenPoint)
+            canvas.drawCircle(screenPoint.x.toFloat(), screenPoint.y.toFloat(), outerDotRadius, dotOuterPaint)
+            canvas.drawCircle(screenPoint.x.toFloat(), screenPoint.y.toFloat(), innerDotRadius, dotInnerPaint)
+        }
+
+        // 2. Draw Origin "Start" dot & subtle label
+        val origin = originPoint ?: return
+        projection.toPixels(origin, screenPoint)
+        val ox = screenPoint.x.toFloat()
+        val oy = screenPoint.y.toFloat()
+
+        canvas.drawCircle(ox, oy, 11f * density, originHaloPaint)
+        canvas.drawCircle(ox, oy, 6f * density, originCorePaint)
+        canvas.drawCircle(ox, oy, 6f * density, originStrokePaint)
+
+        val label = "Start"
+        val textWidth = labelTextPaint.measureText(label)
+        val padH = 6f * density
+        val padV = 3f * density
+        val pillTop = oy + 10f * density
+        val pillBottom = pillTop + labelTextPaint.textSize + padV * 2f
+        pillRect.set(
+            ox - textWidth / 2f - padH,
+            pillTop,
+            ox + textWidth / 2f + padH,
+            pillBottom
+        )
+        canvas.drawRoundRect(pillRect, 8f * density, 8f * density, labelBgPaint)
+        canvas.drawText(label, ox, pillBottom - padV - 1.5f * density, labelTextPaint)
+    }
+}
+
+/**
  * Premium flicker-free Osmdroid Map component:
  * - Midnight night-map tile styling when darkMapEnabled is true.
  * - Persistent reusable overlays (target pin, live location dot, geofence circle, dashed sightline).
+ * - Live Journey Breadcrumb Trail (glowing solid cyan traveled path + Start marker + spaced passed dots).
  * - Adaptive geofence & sightline color (Transit Sky during setup -> Warm Amber when armed).
- * - Remembers last viewport without locking user panning.
  */
 @Composable
 fun MapContent(
@@ -65,6 +171,8 @@ fun MapContent(
     modifier: Modifier = Modifier,
     darkMapEnabled: Boolean = true,
     isAlarmActive: Boolean = false,
+    journeyTrail: List<GeoPoint> = emptyList(),
+    showJourneyTrail: Boolean = true,
     initialCenter: GeoPoint? = null,
     initialZoom: Double = 14.5,
     forceCenterTrigger: Long = 0L,
@@ -73,6 +181,7 @@ fun MapContent(
 ) {
     val context = LocalContext.current
     val latestOnTargetSelected by rememberUpdatedState(onTargetSelected)
+    val density = context.resources.displayMetrics.density
 
     val midnightFilter = remember { createMidnightMapColorFilter() }
 
@@ -111,6 +220,30 @@ fun MapContent(
             outlinePaint.pathEffect = DashPathEffect(floatArrayOf(18f, 14f), 0f)
             infoWindow = null
         }
+    }
+
+    val trailGlowPolyline = remember(mapView) {
+        Polyline(mapView).apply {
+            outlinePaint.color = AndroidColor.argb(72, 56, 189, 248) // Soft Transit Sky glow
+            outlinePaint.strokeWidth = 18f
+            outlinePaint.strokeCap = Paint.Cap.ROUND
+            outlinePaint.strokeJoin = Paint.Join.ROUND
+            infoWindow = null
+        }
+    }
+
+    val trailCorePolyline = remember(mapView) {
+        Polyline(mapView).apply {
+            outlinePaint.color = AndroidColor.argb(235, 56, 189, 248) // Crisp Transit Sky core
+            outlinePaint.strokeWidth = 7f
+            outlinePaint.strokeCap = Paint.Cap.ROUND
+            outlinePaint.strokeJoin = Paint.Join.ROUND
+            infoWindow = null
+        }
+    }
+
+    val breadcrumbDotsOverlay = remember(mapView, density) {
+        BreadcrumbDotsOverlay(density)
     }
 
     val targetMarker = remember(mapView) {
@@ -155,6 +288,7 @@ fun MapContent(
         mapView.overlayManager.tilesOverlay.setColorFilter(
             if (darkMapEnabled) midnightFilter else null
         )
+        breadcrumbDotsOverlay.darkStyle = darkMapEnabled
         mapView.invalidate()
     }
 
@@ -187,12 +321,20 @@ fun MapContent(
     }
 
     // In-place overlay geometry & color updates (zero flicker)
-    LaunchedEffect(targetLocation, currentLocation, dynamicRadius, customRadius, isAlarmActive) {
+    LaunchedEffect(
+        targetLocation,
+        currentLocation,
+        dynamicRadius,
+        customRadius,
+        isAlarmActive,
+        journeyTrail,
+        showJourneyTrail,
+        darkMapEnabled
+    ) {
         InfoWindow.closeAllInfoWindowsOn(mapView)
 
-        if (!mapView.overlays.contains(eventsOverlay)) {
-            mapView.overlays.add(0, eventsOverlay)
-        }
+        val orderedOverlays = mutableListOf<Overlay>()
+        orderedOverlays.add(eventsOverlay)
 
         val activeRadius = (customRadius ?: dynamicRadius).toDouble()
         val fillColor = if (isAlarmActive) {
@@ -206,50 +348,61 @@ fun MapContent(
             AndroidColor.argb(215, 56, 189, 248)
         }
 
-        // 1. Geofence Polygon & Target Pin
+        // 1. Geofence Polygon (base layer)
         if (targetLocation != null) {
             geofencePolygon.points = Polygon.pointsAsCircle(targetLocation, activeRadius)
             geofencePolygon.fillPaint.color = fillColor
             geofencePolygon.outlinePaint.color = strokeColor
-            if (!mapView.overlays.contains(geofencePolygon)) {
-                mapView.overlays.add(geofencePolygon)
-            }
-
-            targetMarker.position = targetLocation
-            if (!mapView.overlays.contains(targetMarker)) {
-                mapView.overlays.add(targetMarker)
-            }
-        } else {
-            mapView.overlays.remove(geofencePolygon)
-            mapView.overlays.remove(targetMarker)
+            orderedOverlays.add(geofencePolygon)
         }
 
-        // 2. Dashed Sightline Polyline connecting live location and destination
-        if (targetLocation != null && currentLocation != null) {
-            val currentGeo = GeoPoint(currentLocation.latitude, currentLocation.longitude)
+        // 2. Dashed Sightline Polyline connecting live location ahead to destination
+        val currentGeo = currentLocation?.let { GeoPoint(it.latitude, it.longitude) }
+        if (targetLocation != null && currentGeo != null) {
             sightlinePolyline.setPoints(listOf(currentGeo, targetLocation))
             sightlinePolyline.outlinePaint.color = if (isAlarmActive) {
-                AndroidColor.argb(200, 245, 158, 11)
+                AndroidColor.argb(205, 245, 158, 11)
             } else {
                 AndroidColor.argb(175, 56, 189, 248)
             }
-            if (!mapView.overlays.contains(sightlinePolyline)) {
-                mapView.overlays.add(sightlinePolyline)
-            }
-        } else {
-            mapView.overlays.remove(sightlinePolyline)
+            orderedOverlays.add(sightlinePolyline)
         }
 
-        // 3. Live Current Location Marker (top layer)
-        if (currentLocation != null) {
-            currentMarker.position = GeoPoint(currentLocation.latitude, currentLocation.longitude)
-            if (!mapView.overlays.contains(currentMarker)) {
-                mapView.overlays.add(currentMarker)
+        // 3. Live Journey Breadcrumb Trail (passed path + Start marker + spaced checkpoint dots)
+        if (isAlarmActive && showJourneyTrail && journeyTrail.isNotEmpty()) {
+            val renderPoints = if (currentGeo != null) {
+                journeyTrail + currentGeo
+            } else {
+                journeyTrail
             }
-        } else {
-            mapView.overlays.remove(currentMarker)
+            if (renderPoints.size >= 2) {
+                trailGlowPolyline.setPoints(renderPoints)
+                trailCorePolyline.setPoints(renderPoints)
+                orderedOverlays.add(trailGlowPolyline)
+                orderedOverlays.add(trailCorePolyline)
+            }
+
+            breadcrumbDotsOverlay.darkStyle = darkMapEnabled
+            breadcrumbDotsOverlay.originPoint = journeyTrail.first()
+            breadcrumbDotsOverlay.checkpointDots =
+                JourneyTrailRecorder.selectVisibleBreadcrumbDots(renderPoints)
+            orderedOverlays.add(breadcrumbDotsOverlay)
         }
 
+        // 4. Target Pin Marker
+        if (targetLocation != null) {
+            targetMarker.position = targetLocation
+            orderedOverlays.add(targetMarker)
+        }
+
+        // 5. Live Current Location Marker (top layer)
+        if (currentGeo != null) {
+            currentMarker.position = currentGeo
+            orderedOverlays.add(currentMarker)
+        }
+
+        mapView.overlays.clear()
+        mapView.overlays.addAll(orderedOverlays)
         mapView.invalidate()
     }
 

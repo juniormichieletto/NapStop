@@ -106,6 +106,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepository.setDarkMapEnabled(enabled) }
     }
 
+    fun setShowJourneyTrail(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setShowJourneyTrail(enabled) }
+    }
+
     fun setUseImperialUnits(useImperial: Boolean) {
         viewModelScope.launch { settingsRepository.setUseImperialUnits(useImperial) }
     }

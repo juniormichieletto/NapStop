@@ -118,6 +118,7 @@ fun LocationAlarmScreen(
     val isAlarmActive by AppRepository.isAlarmActive.collectAsStateWithLifecycle()
     val alarmState by AppRepository.alarmState.collectAsStateWithLifecycle()
     val currentLocation by AppRepository.currentLocation.collectAsStateWithLifecycle()
+    val journeyTrail by AppRepository.journeyTrail.collectAsStateWithLifecycle()
     val dynamicRadius by AppRepository.dynamicRadius.collectAsStateWithLifecycle()
     val customRadius by AppRepository.customRadius.collectAsStateWithLifecycle()
     val isOledSleepMode by AppRepository.isOledSleepMode.collectAsStateWithLifecycle()
@@ -193,6 +194,7 @@ fun LocationAlarmScreen(
             override fun onLocationResult(locationResult: LocationResult) {
                 locationResult.lastLocation?.let { location ->
                     AppRepository.currentLocation.value = location
+                    AppRepository.recordTrailPoint(location)
                 }
             }
         }
@@ -419,6 +421,7 @@ fun LocationAlarmScreen(
             onDismiss = { showSettingsSheet = false },
             onThemeModeChange = mainViewModel::setThemeMode,
             onDarkMapChange = mainViewModel::setDarkMapEnabled,
+            onShowJourneyTrailChange = mainViewModel::setShowJourneyTrail,
             onImperialUnitsChange = mainViewModel::setUseImperialUnits,
             onAlertToneChange = mainViewModel::setAlertTone,
             onVibrationPatternChange = mainViewModel::setVibrationPattern,
@@ -598,6 +601,8 @@ fun LocationAlarmScreen(
                     customRadius = customRadius,
                     darkMapEnabled = userSettings.darkMapEnabled,
                     isAlarmActive = isAlarmActive,
+                    journeyTrail = journeyTrail,
+                    showJourneyTrail = userSettings.showJourneyTrail,
                     initialCenter = initialViewportCenter,
                     initialZoom = userSettings.lastMapZoom,
                     forceCenterTrigger = forceCenterTrigger,

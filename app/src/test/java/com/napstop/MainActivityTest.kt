@@ -137,6 +137,7 @@ class MainActivityTest {
 
         composeTestRule.onNodeWithText("NapStop Settings").assertExists()
         composeTestRule.onNodeWithText("Test Wake-Up Alarm").assertExists()
+        composeTestRule.onNodeWithTag("toggle_journey_trail").performScrollTo().assertExists()
     }
 
     @Test

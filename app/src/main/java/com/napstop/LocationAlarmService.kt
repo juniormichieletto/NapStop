@@ -132,6 +132,7 @@ class LocationAlarmService : Service() {
         override fun onLocationResult(locationResult: LocationResult) {
             val location = locationResult.lastLocation ?: return
             AppRepository.currentLocation.value = location
+            AppRepository.recordTrailPoint(location)
 
             checkAlarmCondition(location)
             updateNotificationWithDistance(location)
