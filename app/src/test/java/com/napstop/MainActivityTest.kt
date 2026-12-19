@@ -1,19 +1,21 @@
 package com.napstop
 
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.test.core.app.ApplicationProvider
-import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.compose.ui.test.performScrollTo
+import com.napstop.ui.components.PermissionReadinessScreen
+import com.napstop.ui.theme.MyApplicationTheme
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.osmdroid.util.GeoPoint
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import android.os.Build
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -23,73 +25,139 @@ class MainActivityTest {
     @get:Rule
     val composeTestRule = createComposeRule()
 
-    @org.junit.Before
+    @Before
     fun setUp() {
         AppRepository.targetLocation.value = null
-        AppRepository.isAlarmActive.value = false
+        AppRepository.targetName.value = ""
+        AppRepository.targetSubtitle.value = ""
+        AppRepository.customRadius.value = null
         AppRepository.currentLocation.value = null
         AppRepository.dynamicRadius.value = 500f
+        AppRepository.disarmAll()
     }
 
     @Test
-    fun mainScreen_rendersAndShowsStartButton() {
+    fun mainScreen_rendersEmptyPromptInitially() {
         composeTestRule.setContent {
-            // We pass hasBackgroundLocation = true to bypass the permission warning screen for the test
-            MainScreen(hasBackgroundLocation = true)
+            MyApplicationTheme {
+                MainScreen(hasBackgroundLocation = true)
+            }
         }
-
-        // Initially we should see "Tap on map or search above to set stop" because no target location is set
-        composeTestRule.onNodeWithText("Tap on map or search above to set stop").assertExists()
-    }
-
-    @Test
-    fun mainScreen_savesTargetLocation() {
-        composeTestRule.setContent {
-            MainScreen(hasBackgroundLocation = true)
-        }
-
-        // Before setting target location, check for prompt
-        composeTestRule.onNodeWithText("Tap on map or search above to set stop").assertExists()
-
-        // We can simulate target location change manually via Repository to see how UI updates
-        AppRepository.targetLocation.value = org.osmdroid.util.GeoPoint(48.8566, 2.3522)
 
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Tap on map or search above to set stop").assertExists()
+    }
 
-        // It should display "Selected Destination" or the Lat/Lon
+    @Test
+    fun mainScreen_showsSetupPanelWhenTargetSelected() {
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                MainScreen(hasBackgroundLocation = true)
+            }
+        }
+
+        AppRepository.targetLocation.value = GeoPoint(48.8566, 2.3522)
+        composeTestRule.waitForIdle()
+
         composeTestRule.onNodeWithText("Selected Destination").assertExists()
-        
-        // Ensure "Start Alarm" or "Alarm Active" text button is visible now
-        composeTestRule.onNodeWithText("Start Alarm").assertExists()
-        composeTestRule.onNodeWithText("Stop").assertExists()
+        composeTestRule.onNodeWithText("Start Alarm").assertExists().assertIsEnabled()
     }
 
     @Test
-    fun mainScreen_alarmButtonStatesBasedOnActivity() {
-        // Prepare state: set target location so buttons are visible
-        AppRepository.targetLocation.value = org.osmdroid.util.GeoPoint(48.8566, 2.3522)
-        AppRepository.isAlarmActive.value = false
+    fun mainScreen_transitionsBetweenSetupAndActiveNapMode() {
+        AppRepository.targetLocation.value = GeoPoint(48.8566, 2.3522)
+        AppRepository.targetName.value = "Gare du Nord"
 
         composeTestRule.setContent {
-            MainScreen(hasBackgroundLocation = true)
+            MyApplicationTheme {
+                MainScreen(hasBackgroundLocation = true)
+            }
         }
 
         composeTestRule.waitForIdle()
-
-        // When alarm is NOT active:
-        // - "Start Alarm" button exists and is ENABLED
-        // - "Stop" button exists and is DISABLED
+        composeTestRule.onNodeWithTag("setup_alarm_panel").assertExists()
         composeTestRule.onNodeWithText("Start Alarm").assertExists().assertIsEnabled()
-        composeTestRule.onNodeWithText("Stop").assertExists().assertIsNotEnabled()
 
-        // Activate alarm via state flow simulation
-        AppRepository.isAlarmActive.value = true
+        // Arm the alarm
+        AppRepository.armAlarm(startDistanceMeters = 3200f)
         composeTestRule.waitForIdle()
 
-        // When alarm IS active:
-        // - "Alarm Active" button is visible and is DISABLED (since enabled = !isAlarmActive)
-        // - "Stop" button exists and is ENABLED (since enabled = isAlarmActive)
-        composeTestRule.onNodeWithText("Alarm Active").assertExists().assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("active_nap_panel").assertExists()
+        composeTestRule.onNodeWithText("Alarm Active").assertExists()
+        composeTestRule.onNodeWithText("Sleep Dimmer").assertExists().assertIsEnabled()
         composeTestRule.onNodeWithText("Stop").assertExists().assertIsEnabled()
+    }
+
+    @Test
+    fun mainScreen_oledSleepDimmerAndWakeUpOverlayRender() {
+        AppRepository.targetLocation.value = GeoPoint(48.8566, 2.3522)
+        AppRepository.targetName.value = "King's Cross"
+        AppRepository.armAlarm(startDistanceMeters = 2000f)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                MainScreen(hasBackgroundLocation = true)
+            }
+        }
+
+        // Enter OLED Sleep Dimmer
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("oled_sleep_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("oled_sleep_overlay").assertExists()
+        composeTestRule.onNodeWithText("Wake Screen").assertExists().performClick()
+        composeTestRule.waitForIdle()
+
+        // Trigger Full-Screen Wake-Up Alert preview
+        AppRepository.triggerRinging(isTestPreview = true)
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("wakeup_alert_overlay").assertExists()
+        composeTestRule.onNodeWithText("Slide to Wake Up").assertExists()
+        composeTestRule.onNodeWithTag("stop_preview_button").performScrollTo().performClick()
+        composeTestRule.mainClock.advanceTimeBy(500)
+        composeTestRule.waitForIdle()
+
+        assert(AppRepository.alarmState.value == AlarmState.Idle)
+        composeTestRule.onNodeWithTag("wakeup_alert_overlay").assertDoesNotExist()
+    }
+
+    @Test
+    fun mainScreen_opensSettingsSheet() {
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                MainScreen(hasBackgroundLocation = true)
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("NapStop Settings").assertExists()
+        composeTestRule.onNodeWithText("Test Wake-Up Alarm").assertExists()
+    }
+
+    @Test
+    fun permissionReadinessScreen_showsActionButtons() {
+        var requested = false
+        var settingsOpened = false
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                PermissionReadinessScreen(
+                    onRequestPermissions = { requested = true },
+                    onOpenAppSettings = { settingsOpened = true }
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("grant_permissions_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("open_settings_permissions_button").performScrollTo().performClick()
+
+        assert(requested)
+        assert(settingsOpened)
     }
 }

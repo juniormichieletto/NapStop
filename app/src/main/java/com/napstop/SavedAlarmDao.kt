@@ -15,6 +15,9 @@ interface SavedAlarmDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAlarm(alarm: SavedAlarm)
 
+    @Query("UPDATE saved_alarms SET isPaused = :isPaused WHERE id = :id")
+    suspend fun updatePausedState(id: Int, isPaused: Boolean)
+
     @Delete
     suspend fun deleteAlarm(alarm: SavedAlarm)
 

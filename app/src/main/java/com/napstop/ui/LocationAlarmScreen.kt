@@ -1,68 +1,58 @@
 package com.napstop.ui
 
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.location.Location
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.BottomSheetScaffold
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetScaffoldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -75,26 +65,39 @@ import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.napstop.AlarmController
+import com.napstop.AlarmState
+import com.napstop.AlarmStopReceiver
 import com.napstop.AppRepository
 import com.napstop.LocationAlarmService
 import com.napstop.LocationSearchHelper
 import com.napstop.MainViewModel
 import com.napstop.SearchResult
+import com.napstop.StopCategory
+import com.napstop.ui.components.ActiveNapPanel
 import com.napstop.ui.components.AlarmList
 import com.napstop.ui.components.CurrentLocationButton
 import com.napstop.ui.components.MapContent
+import com.napstop.ui.components.OledSleepOverlay
+import com.napstop.ui.components.ReliabilityChecklistSheet
+import com.napstop.ui.components.ReliabilityStatusPill
 import com.napstop.ui.components.SaveAlarmDialog
 import com.napstop.ui.components.SearchLocationBar
+import com.napstop.ui.components.SettingsSheet
+import com.napstop.ui.components.SetupAlarmPanel
+import com.napstop.ui.components.WakeUpAlertOverlay
 import com.napstop.ui.model.LocationAlarmUiModel
 import com.napstop.ui.model.toUiModel
+import com.napstop.ui.theme.TelemetryTypography
+import com.napstop.util.CommuteFormatters
 import kotlinx.coroutines.launch
 import org.osmdroid.util.GeoPoint
 
 /**
- * Modernized Location Alarm Screen:
- * - Full-bleed edge-to-edge MapContent occupying the entire background.
- * - Layered Material 3 Bottom Sheet containing alarm controls and saved stops.
- * - Floating search bar and center button with contextual positioning.
+ * Primary NapStop commuter screen:
+ * - Full-bleed Midnight Transit dark/light map with zero-flicker overlays.
+ * - Floating search bar with integrated Settings button & compact reliability status pill.
+ * - Animated Bottom Sheet switching cleanly between Setup Mode and Active Nap Mode.
+ * - Full-screen overlays for OLED Sleep Dimmer and Wake-Up Alert (Slide-to-Dismiss + Snooze).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -104,12 +107,27 @@ fun LocationAlarmScreen(
     mainViewModel: MainViewModel = viewModel()
 ) {
     val context = LocalContext.current
-    val targetLoc by AppRepository.targetLocation.collectAsState()
-    val isAlarmActive by AppRepository.isAlarmActive.collectAsState()
-    val currentLocation by AppRepository.currentLocation.collectAsState()
-    val dynamicRadius by AppRepository.dynamicRadius.collectAsState()
-    val customRadius by AppRepository.customRadius.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
 
+    // AppRepository live state
+    val targetLoc by AppRepository.targetLocation.collectAsStateWithLifecycle()
+    val targetName by AppRepository.targetName.collectAsStateWithLifecycle()
+    val targetSubtitle by AppRepository.targetSubtitle.collectAsStateWithLifecycle()
+    val isAlarmActive by AppRepository.isAlarmActive.collectAsStateWithLifecycle()
+    val alarmState by AppRepository.alarmState.collectAsStateWithLifecycle()
+    val currentLocation by AppRepository.currentLocation.collectAsStateWithLifecycle()
+    val dynamicRadius by AppRepository.dynamicRadius.collectAsStateWithLifecycle()
+    val customRadius by AppRepository.customRadius.collectAsStateWithLifecycle()
+    val isOledSleepMode by AppRepository.isOledSleepMode.collectAsStateWithLifecycle()
+
+    // Persisted ViewModel state
+    val savedAlarmsEntities by mainViewModel.savedAlarms.collectAsStateWithLifecycle()
+    val recentSearchEntities by mainViewModel.recentSearches.collectAsStateWithLifecycle()
+    val userSettings by mainViewModel.userSettings.collectAsStateWithLifecycle()
+
+    // Battery optimization & headphone live status
     val powerManager = remember { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
     var isIgnoringBatteryOptimizations by remember {
         mutableStateOf(
@@ -121,7 +139,11 @@ fun LocationAlarmScreen(
         )
     }
 
-    val lifecycleOwner = LocalLifecycleOwner.current
+    var headphonesConnected by remember {
+        mutableStateOf(AlarmController.areHeadphonesConnected(context))
+    }
+
+    // Refresh battery optimization & headphone state on ON_RESUME
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -130,23 +152,37 @@ fun LocationAlarmScreen(
                 } else {
                     true
                 }
+                headphonesConnected = AlarmController.areHeadphonesConnected(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Live AudioDeviceCallback listener for instant headphone plug/unplug updates
+    DisposableEffect(context) {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val callback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioManager != null) {
+            object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    headphonesConnected = AlarmController.areHeadphonesConnected(context)
+                }
+
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    headphonesConnected = AlarmController.areHeadphonesConnected(context)
+                }
+            }.also { audioManager.registerAudioDeviceCallback(it, Handler(Looper.getMainLooper())) }
+        } else {
+            null
+        }
         onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && callback != null) {
+                audioManager?.unregisterAudioDeviceCallback(callback)
+            }
         }
     }
 
-    // State for paused alarms
-    var pausedAlarmIds by remember { mutableStateOf(setOf<Int>()) }
-
-    // Database state
-    val savedAlarmsEntities by mainViewModel.savedAlarms.collectAsStateWithLifecycle()
-    val savedAlarmUiModels = remember(savedAlarmsEntities, targetLoc, isAlarmActive, pausedAlarmIds) {
-        savedAlarmsEntities.map { it.toUiModel(targetLoc, isAlarmActive, pausedAlarmIds) }
-    }
-
+    // Foreground GPS location stream
     val fusedLocationClient = remember { LocationServices.getFusedLocationProviderClient(context) }
     DisposableEffect(fusedLocationClient) {
         val locationRequest = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5000)
@@ -176,37 +212,121 @@ fun LocationAlarmScreen(
             Log.e("LocationAlarmScreen", "Missing location permissions for foreground updates", e)
         }
 
-        onDispose {
-            fusedLocationClient.removeLocationUpdates(locationCallback)
+        onDispose { fusedLocationClient.removeLocationUpdates(locationCallback) }
+    }
+
+    // Persist last-known viewport once GPS fix arrives
+    LaunchedEffect(currentLocation) {
+        currentLocation?.let { loc ->
+            mainViewModel.saveLastViewport(loc.latitude, loc.longitude)
         }
     }
 
+    // Map camera centering triggers
     var explicitCenterPoint by remember { mutableStateOf<GeoPoint?>(null) }
-    var forceCenterTrigger by remember { mutableStateOf(0L) }
+    var forceCenterTrigger by remember { mutableLongStateOf(0L) }
 
+    // Search UI state
     var searchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<SearchResult>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
     var displayResults by remember { mutableStateOf(false) }
-    var recentSearches by remember { mutableStateOf(listOf("Grand Central Terminal", "Times Square", "Union Square")) }
 
-    val coroutineScope = rememberCoroutineScope()
-    val focusManager = LocalFocusManager.current
-
-    // Dialog state for custom label naming & editing
+    // Modal & dialog state
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showReliabilitySheet by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var editingAlarm by remember { mutableStateOf<LocationAlarmUiModel?>(null) }
     var customAlarmLabel by remember { mutableStateOf("") }
-    var saveDialogRadius by remember { mutableStateOf(500f) }
+    var saveDialogRadius by remember { mutableFloatStateOf(500f) }
+    var saveDialogCategory by remember { mutableStateOf(StopCategory.PIN) }
 
-    fun performSearch() {
-        if (searchQuery.isNotBlank()) {
+    val savedAlarmUiModels = remember(savedAlarmsEntities, targetLoc, isAlarmActive, userSettings.useImperialUnits) {
+        savedAlarmsEntities.map {
+            it.toUiModel(
+                currentTarget = targetLoc,
+                isAlarmActive = isAlarmActive,
+                useImperialUnits = userSettings.useImperialUnits
+            )
+        }
+    }
+
+    val recentSearchTitles = remember(recentSearchEntities) {
+        recentSearchEntities.map { it.title }
+    }
+
+    val initialViewportCenter = remember(userSettings.lastMapLat, userSettings.lastMapLon) {
+        val lat = userSettings.lastMapLat
+        val lon = userSettings.lastMapLon
+        if (lat != null && lon != null) GeoPoint(lat, lon) else null
+    }
+
+    // Live Telemetry Calculations
+    val activeRadiusMeters = customRadius ?: dynamicRadius
+
+    val currentDistanceMeters = remember(currentLocation, targetLoc) {
+        val cur = currentLocation
+        val tgt = targetLoc
+        if (cur != null && tgt != null) {
+            val dest = Location("").apply {
+                latitude = tgt.latitude
+                longitude = tgt.longitude
+            }
+            cur.distanceTo(dest)
+        } else {
+            null
+        }
+    }
+
+    val liveSpeedMps = remember(currentLocation) {
+        currentLocation?.takeIf { it.hasSpeed() }?.speed
+    }
+
+    val distanceText = remember(currentDistanceMeters, userSettings.useImperialUnits) {
+        CommuteFormatters.formatDistance(currentDistanceMeters, userSettings.useImperialUnits)
+    }
+
+    val radiusText = remember(activeRadiusMeters, userSettings.useImperialUnits) {
+        CommuteFormatters.formatRadius(activeRadiusMeters, userSettings.useImperialUnits)
+    }
+
+    val etaMinutes = remember(currentDistanceMeters, activeRadiusMeters, liveSpeedMps) {
+        CommuteFormatters.estimateMinutesToTrigger(
+            distanceMeters = currentDistanceMeters,
+            triggerRadiusMeters = activeRadiusMeters,
+            speedMps = liveSpeedMps
+        )
+    }
+
+    val etaText = remember(etaMinutes, liveSpeedMps) {
+        CommuteFormatters.formatEta(etaMinutes, hasLiveSpeed = liveSpeedMps != null && liveSpeedMps >= 1.2f)
+    }
+
+    val approachProgress = remember(alarmState, currentDistanceMeters, activeRadiusMeters) {
+        val startDist = (alarmState as? AlarmState.Armed)?.startDistanceMeters
+        CommuteFormatters.computeApproachProgress(startDist, currentDistanceMeters, activeRadiusMeters)
+    }
+
+    val audioRoutingMode = remember(headphonesConnected, userSettings) {
+        AlarmController.determineAudioRouting(headphonesConnected, userSettings)
+    }
+
+    val pendingReliabilityChecks = remember(hasBackgroundLocation, isIgnoringBatteryOptimizations) {
+        var count = 0
+        if (!hasBackgroundLocation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) count++
+        if (!isIgnoringBatteryOptimizations && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) count++
+        count
+    }
+
+    fun performSearch(overrideQuery: String? = null) {
+        val q = (overrideQuery ?: searchQuery).trim()
+        if (q.isNotBlank()) {
             isSearching = true
             displayResults = true
             focusManager.clearFocus()
             coroutineScope.launch {
                 val currentGeo = currentLocation?.let { GeoPoint(it.latitude, it.longitude) }
-                val results = LocationSearchHelper.searchLocation(context, searchQuery, currentGeo)
+                val results = LocationSearchHelper.searchLocation(context, q, currentGeo)
                 searchResults = results
                 isSearching = false
                 if (results.isNotEmpty()) {
@@ -218,38 +338,50 @@ fun LocationAlarmScreen(
         }
     }
 
-    // Dynamic telemetry calculations
-    val distanceText = remember(currentLocation, targetLoc) {
-        if (currentLocation != null && targetLoc != null) {
-            val target = Location("").apply {
-                latitude = targetLoc!!.latitude
-                longitude = targetLoc!!.longitude
-            }
-            val dist = currentLocation!!.distanceTo(target)
-            if (dist >= 1000) String.format("%.1f km", dist / 1000) else "${dist.toInt()} m"
+    fun startNapAlarm() {
+        AppRepository.armAlarm(startDistanceMeters = currentDistanceMeters)
+        val serviceIntent = Intent(context, LocationAlarmService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(serviceIntent)
         } else {
-            "--"
+            context.startService(serviceIntent)
         }
     }
 
-    val speedText = remember(currentLocation) {
-        if (currentLocation != null && currentLocation!!.hasSpeed()) {
-            String.format("%.1f km/h", currentLocation!!.speed * 3.6f)
-        } else {
-            "--"
-        }
+    fun stopAllAlarms() {
+        AppRepository.disarmAll()
+        AlarmController.stopAlarm()
+        val notificationManager =
+            context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        notificationManager?.cancel(AlarmStopReceiver.ALERT_NOTIFICATION_ID)
+        context.stopService(Intent(context, LocationAlarmService::class.java))
     }
 
+    fun snoozeActiveAlarm() {
+        AlarmController.stopAlarm()
+        val notificationManager =
+            context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        notificationManager?.cancel(AlarmStopReceiver.ALERT_NOTIFICATION_ID)
+        val tighterRadius = (activeRadiusMeters * 0.6f).coerceAtLeast(150f)
+        AppRepository.snoozeAlarm(
+            snoozeDurationMs = 90_000L,
+            reducedRadiusMeters = tighterRadius
+        )
+    }
+
+    // Bookmark / Edit Stop Dialog
     if (showSaveDialog) {
         SaveAlarmDialog(
             initialName = customAlarmLabel,
             initialRadius = saveDialogRadius,
             isEditing = editingAlarm != null,
+            initialCategory = saveDialogCategory,
+            useImperialUnits = userSettings.useImperialUnits,
             onDismiss = {
                 showSaveDialog = false
                 editingAlarm = null
             },
-            onConfirm = { name, radius ->
+            onConfirm = { name, radius, category ->
                 val currentEdit = editingAlarm
                 if (currentEdit != null) {
                     mainViewModel.saveAlarm(
@@ -257,11 +389,20 @@ fun LocationAlarmScreen(
                         latitude = currentEdit.latitude,
                         longitude = currentEdit.longitude,
                         radius = radius,
-                        id = currentEdit.id
+                        id = currentEdit.id,
+                        category = category,
+                        isPaused = currentEdit.isPaused
                     )
                 } else {
                     targetLoc?.let {
-                        mainViewModel.saveAlarm(name, it.latitude, it.longitude, radius)
+                        mainViewModel.saveAlarm(
+                            name = name,
+                            latitude = it.latitude,
+                            longitude = it.longitude,
+                            radius = radius,
+                            category = category
+                        )
+                        AppRepository.targetName.value = name
                         AppRepository.customRadius.value = radius
                     }
                 }
@@ -271,347 +412,338 @@ fun LocationAlarmScreen(
         )
     }
 
+    // Settings Modal Sheet
+    if (showSettingsSheet) {
+        SettingsSheet(
+            settings = userSettings,
+            onDismiss = { showSettingsSheet = false },
+            onThemeModeChange = mainViewModel::setThemeMode,
+            onDarkMapChange = mainViewModel::setDarkMapEnabled,
+            onImperialUnitsChange = mainViewModel::setUseImperialUnits,
+            onAlertToneChange = mainViewModel::setAlertTone,
+            onVibrationPatternChange = mainViewModel::setVibrationPattern,
+            onGentleFadeInChange = mainViewModel::setGentleFadeIn,
+            onHeadphoneOnlySafetyChange = mainViewModel::setHeadphoneOnlySafety,
+            onAutoBufferChange = mainViewModel::setAutoBufferMinutes,
+            onTestAlarm = {
+                showSettingsSheet = false
+                AppRepository.triggerRinging(isTestPreview = true)
+                AlarmController.startAlarm(context, userSettings)
+            }
+        )
+    }
+
+    // Background Reliability Checklist Sheet
+    if (showReliabilitySheet) {
+        ReliabilityChecklistSheet(
+            hasBackgroundLocation = hasBackgroundLocation,
+            isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+            onOpenLocationSettings = {
+                try {
+                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.fromParts("package", context.packageName, null)
+                    }
+                    context.startActivity(intent)
+                } catch (e: Exception) {
+                    Log.e("LocationAlarmScreen", "Unable to open app settings", e)
+                }
+            },
+            onOpenBatterySettings = {
+                try {
+                    context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                } catch (e: Exception) {
+                    Log.e("LocationAlarmScreen", "Unable to open battery settings", e)
+                }
+            },
+            onDismiss = { showReliabilitySheet = false }
+        )
+    }
+
     val scaffoldState = rememberBottomSheetScaffoldState()
 
-    BottomSheetScaffold(
-        scaffoldState = scaffoldState,
-        sheetPeekHeight = 220.dp,
-        sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        sheetContainerColor = MaterialTheme.colorScheme.surface,
-        sheetContentColor = MaterialTheme.colorScheme.onSurface,
-        sheetDragHandle = {
-            BottomSheetDefaults.DragHandle(
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-            )
-        },
-        sheetContent = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = 32.dp)
-                    .navigationBarsPadding(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                if (targetLoc == null) {
-                    Text(
-                        text = "Tap on map or search above to set stop",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 12.dp)
-                    )
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+    Box(modifier = modifier.fillMaxSize()) {
+        BottomSheetScaffold(
+            scaffoldState = scaffoldState,
+            sheetPeekHeight = if (isAlarmActive) 296.dp else 248.dp,
+            sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            sheetContainerColor = MaterialTheme.colorScheme.surface,
+            sheetContentColor = MaterialTheme.colorScheme.onSurface,
+            sheetDragHandle = {
+                BottomSheetDefaults.DragHandle(
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                )
+            },
+            sheetContent = {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 600.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 28.dp)
+                            .navigationBarsPadding(),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = searchQuery.ifBlank { "Selected Destination" },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = String.format("Lat: %.4f, Lon: %.4f", targetLoc!!.latitude, targetLoc!!.longitude),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        val effectiveTitle = targetName.ifBlank {
+                            searchQuery.ifBlank { "Selected Destination" }
+                        }
+                        val effectiveSubtitle = targetSubtitle.ifBlank {
+                            if (currentDistanceMeters != null) {
+                                "Pinned stop · $distanceText away"
+                            } else {
+                                "Pinned map stop"
+                            }
                         }
 
-                        // Save alarm bookmark button
-                        val isAlreadySaved = savedAlarmsEntities.any {
-                            val latDiff = Math.abs(it.latitude - targetLoc!!.latitude)
-                            val lonDiff = Math.abs(it.longitude - targetLoc!!.longitude)
-                            latDiff < 0.0001 && lonDiff < 0.0001
+                        val isAlreadySaved = targetLoc != null && savedAlarmsEntities.any {
+                            Math.abs(it.latitude - targetLoc!!.latitude) < 0.0001 &&
+                                Math.abs(it.longitude - targetLoc!!.longitude) < 0.0001
                         }
 
-                        IconButton(
-                            onClick = {
-                                if (!isAlreadySaved) {
-                                    customAlarmLabel = searchQuery
-                                    saveDialogRadius = customRadius ?: dynamicRadius
-                                    showSaveDialog = true
+                        AnimatedContent(
+                            targetState = isAlarmActive,
+                            transitionSpec = { fadeIn() togetherWith fadeOut() },
+                            label = "sheet_mode_transition"
+                        ) { active ->
+                            if (active) {
+                                ActiveNapPanel(
+                                    destinationTitle = effectiveTitle,
+                                    distanceText = distanceText,
+                                    etaText = etaText,
+                                    radiusText = radiusText,
+                                    approachProgress = approachProgress,
+                                    audioRoutingMode = audioRoutingMode,
+                                    isSnoozed = alarmState is AlarmState.Snoozed,
+                                    onEnterOledMode = { AppRepository.isOledSleepMode.value = true },
+                                    onStopAlarm = { stopAllAlarms() }
+                                )
+                            } else {
+                                SetupAlarmPanel(
+                                    hasTarget = targetLoc != null,
+                                    destinationTitle = effectiveTitle,
+                                    destinationSubtitle = effectiveSubtitle,
+                                    isAlreadySaved = isAlreadySaved,
+                                    distanceText = distanceText,
+                                    etaText = etaText,
+                                    radiusText = radiusText,
+                                    activeRadiusMeters = activeRadiusMeters,
+                                    isDynamicRadius = customRadius == null,
+                                    autoBufferMinutes = userSettings.autoBufferMinutes,
+                                    useImperialUnits = userSettings.useImperialUnits,
+                                    audioRoutingMode = audioRoutingMode,
+                                    onBookmarkClick = {
+                                        if (!isAlreadySaved) {
+                                            editingAlarm = null
+                                            customAlarmLabel = targetName.ifBlank { searchQuery }
+                                            saveDialogRadius = activeRadiusMeters
+                                            saveDialogCategory = StopCategory.PIN
+                                            showSaveDialog = true
+                                        }
+                                    },
+                                    onRadiusChange = { AppRepository.customRadius.value = it },
+                                    onResetToDynamic = { AppRepository.customRadius.value = null },
+                                    onStartAlarm = { startNapAlarm() }
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        AlarmList(
+                            alarms = savedAlarmUiModels,
+                            onAlarmSelected = { alarm ->
+                                if (!isAlarmActive) {
+                                    AppRepository.targetLocation.value = alarm.geoPoint
+                                    AppRepository.targetName.value = alarm.name
+                                    AppRepository.targetSubtitle.value = "${alarm.category.label} · Saved stop"
+                                    AppRepository.customRadius.value = alarm.radiusMeters.toFloat()
+                                    searchQuery = alarm.name
+                                    mainViewModel.saveLastViewport(alarm.latitude, alarm.longitude)
+                                }
+                            },
+                            onAlarmEdit = { alarmUi ->
+                                editingAlarm = alarmUi
+                                customAlarmLabel = alarmUi.name
+                                saveDialogRadius = alarmUi.radiusMeters.toFloat()
+                                saveDialogCategory = alarmUi.category
+                                showSaveDialog = true
+                            },
+                            onAlarmTogglePause = { alarmUi ->
+                                mainViewModel.toggleAlarmPaused(alarmUi.id, alarmUi.isPaused)
+                            },
+                            onAlarmDeleted = { alarmUi ->
+                                savedAlarmsEntities.find { it.id == alarmUi.id }?.let { entity ->
+                                    mainViewModel.deleteAlarm(entity)
                                 }
                             }
-                        ) {
-                            Icon(
-                                imageVector = if (isAlreadySaved) Icons.Default.Star else Icons.Default.StarBorder,
-                                contentDescription = "Save destination",
-                                tint = if (isAlreadySaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        StatBox("Distance", distanceText)
-                        StatBox("Speed", speedText)
-                        StatBox("Radius", "${(customRadius ?: dynamicRadius).toInt()}m")
-                    }
-
-                    if (!isAlarmActive) {
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Trigger Radius", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                if (customRadius != null) {
-                                    Text(
-                                        "Reset to Dynamic",
-                                        style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.primary),
-                                        modifier = Modifier.clickable { AppRepository.customRadius.value = null }
-                                    )
-                                }
-                            }
-                            Slider(
-                                value = customRadius ?: dynamicRadius,
-                                onValueChange = { AppRepository.customRadius.value = it },
-                                valueRange = 100f..10000f
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        Button(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp),
-                            enabled = !isAlarmActive,
-                            onClick = {
-                                AppRepository.isAlarmActive.value = true
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                    context.startForegroundService(Intent(context, LocationAlarmService::class.java))
-                                } else {
-                                    context.startService(Intent(context, LocationAlarmService::class.java))
-                                }
-                            }
-                        ) {
-                            Text(if (isAlarmActive) "Alarm Active" else "Start Alarm")
-                        }
-
-                        Spacer(modifier = Modifier.width(16.dp))
-
-                        Button(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp),
-                            enabled = isAlarmActive,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.error,
-                                disabledContainerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.38f)
-                            ),
-                            onClick = {
-                                AppRepository.isAlarmActive.value = false
-                                AlarmController.stopAlarm()
-                                context.stopService(Intent(context, LocationAlarmService::class.java))
-                            }
-                        ) {
-                            Text("Stop")
-                        }
+                        )
                     }
                 }
-
-                AlarmList(
-                    alarms = savedAlarmUiModels,
-                    onAlarmSelected = { alarm ->
+            },
+            modifier = Modifier.fillMaxSize()
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                MapContent(
+                    targetLocation = targetLoc,
+                    currentLocation = currentLocation,
+                    dynamicRadius = dynamicRadius,
+                    customRadius = customRadius,
+                    darkMapEnabled = userSettings.darkMapEnabled,
+                    isAlarmActive = isAlarmActive,
+                    initialCenter = initialViewportCenter,
+                    initialZoom = userSettings.lastMapZoom,
+                    forceCenterTrigger = forceCenterTrigger,
+                    explicitCenterPoint = explicitCenterPoint,
+                    onTargetSelected = { geoPoint ->
                         if (!isAlarmActive) {
-                            AppRepository.targetLocation.value = alarm.geoPoint
-                            AppRepository.customRadius.value = alarm.radiusMeters.toFloat()
-                            searchQuery = alarm.name
-                        }
-                    },
-                    onAlarmEdit = { alarmUi ->
-                        editingAlarm = alarmUi
-                        customAlarmLabel = alarmUi.name
-                        saveDialogRadius = alarmUi.radiusMeters.toFloat()
-                        showSaveDialog = true
-                    },
-                    onAlarmTogglePause = { alarmUi ->
-                        pausedAlarmIds = if (pausedAlarmIds.contains(alarmUi.id)) {
-                            pausedAlarmIds - alarmUi.id
-                        } else {
-                            pausedAlarmIds + alarmUi.id
-                        }
-                    },
-                    onAlarmDeleted = { alarmUi ->
-                        savedAlarmsEntities.find { it.id == alarmUi.id }?.let { entity ->
-                            mainViewModel.deleteAlarm(entity)
+                            AppRepository.targetLocation.value = geoPoint
+                            AppRepository.targetName.value = "Pinned Stop"
+                            AppRepository.targetSubtitle.value = ""
+                            searchQuery = ""
+                            displayResults = false
+                            focusManager.clearFocus()
+                            mainViewModel.saveLastViewport(geoPoint.latitude, geoPoint.longitude)
                         }
                     }
                 )
-            }
-        },
-        modifier = modifier.fillMaxSize()
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            // Full-Bleed Map Content
-            MapContent(
-                targetLocation = targetLoc,
-                currentLocation = currentLocation,
-                dynamicRadius = dynamicRadius,
-                customRadius = customRadius,
-                forceCenterTrigger = forceCenterTrigger,
-                explicitCenterPoint = explicitCenterPoint,
-                onTargetSelected = { geoPoint ->
-                    if (!isAlarmActive) {
-                        AppRepository.targetLocation.value = geoPoint
-                        displayResults = false
-                        focusManager.clearFocus()
-                    }
-                }
-            )
 
-            // Permission / Battery Optimization warning overlays at top of map
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-            ) {
-                if (!hasBackgroundLocation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                            .clickable {
-                                try {
-                                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                        data = Uri.fromParts("package", context.packageName, null)
-                                    }
-                                    context.startActivity(intent)
-                                } catch (e: Exception) {
-                                    e.printStackTrace()
-                                }
+                // Top floating bar: Search + Settings + Compact Reliability Pill
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    SearchLocationBar(
+                        query = searchQuery,
+                        onQueryChange = {
+                            searchQuery = it
+                            if (it.isEmpty()) {
+                                searchResults = emptyList()
+                            } else {
+                                displayResults = true
                             }
-                    ) {
-                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Warning, contentDescription = "Warning", tint = MaterialTheme.colorScheme.error)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = "Background Location Required",
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                Text(
-                                    text = "Tap here, select Permissions -> Location -> Allow all the time.",
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (!isIgnoringBatteryOptimizations && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                            .clickable {
-                                try {
-                                    val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                    context.startActivity(intent)
-                                } catch (e: Exception) {
-                                    e.printStackTrace()
-                                }
-                            }
-                    ) {
-                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Warning, contentDescription = "Warning", tint = MaterialTheme.colorScheme.secondary)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = "Battery Optimization Active",
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                Text(
-                                    text = "Tap here to exempt NapStop so background tracking stays active.",
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Dynamic Floating Search Bar Overlay
-                SearchLocationBar(
-                    query = searchQuery,
-                    onQueryChange = {
-                        searchQuery = it
-                        if (it.isEmpty()) {
+                        },
+                        onSearch = { performSearch() },
+                        onClear = {
+                            searchQuery = ""
                             searchResults = emptyList()
                             displayResults = false
-                        } else {
-                            displayResults = true
-                        }
-                    },
-                    onSearch = {
-                        performSearch()
-                    },
-                    onClear = {
-                        searchQuery = ""
-                        searchResults = emptyList()
-                        displayResults = false
-                    },
-                    isSearching = isSearching,
-                    searchResults = searchResults,
-                    displayResults = displayResults,
-                    recentSearches = recentSearches,
-                    onRecentSelected = { selectedQuery ->
-                        searchQuery = selectedQuery
-                        performSearch()
-                    },
-                    onResultSelected = { result ->
-                        if (!isAlarmActive) {
-                            AppRepository.targetLocation.value = result.geoPoint
-                            searchQuery = result.name
-                            displayResults = false
-                            if (!recentSearches.contains(result.name)) {
-                                recentSearches = listOf(result.name) + recentSearches.take(4)
+                        },
+                        isSearching = isSearching,
+                        searchResults = searchResults,
+                        displayResults = displayResults,
+                        recentSearches = recentSearchTitles,
+                        onRecentSelected = { selectedQuery ->
+                            searchQuery = selectedQuery
+                            performSearch(selectedQuery)
+                        },
+                        onClearRecentSearches = { mainViewModel.clearRecentSearches() },
+                        onFocusChanged = { focused ->
+                            if (focused && (recentSearchTitles.isNotEmpty() || searchQuery.isNotBlank())) {
+                                displayResults = true
                             }
+                        },
+                        onOpenSettings = { showSettingsSheet = true },
+                        onResultSelected = { result ->
+                            if (!isAlarmActive) {
+                                AppRepository.targetLocation.value = result.geoPoint
+                                AppRepository.targetName.value = result.title.ifBlank { result.name }
+                                AppRepository.targetSubtitle.value = result.subtitle
+                                searchQuery = result.title.ifBlank { result.name }
+                                displayResults = false
+                                mainViewModel.recordRecentSearch(
+                                    title = result.title.ifBlank { result.name },
+                                    subtitle = result.subtitle,
+                                    latitude = result.geoPoint.latitude,
+                                    longitude = result.geoPoint.longitude
+                                )
+                                mainViewModel.saveLastViewport(
+                                    result.geoPoint.latitude,
+                                    result.geoPoint.longitude
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 600.dp)
+                    )
+
+                    if (!displayResults && pendingReliabilityChecks > 0) {
+                        ReliabilityStatusPill(
+                            pendingChecksCount = pendingReliabilityChecks,
+                            onClick = { showReliabilitySheet = true },
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
+
+                // Floating Map Recenter / Target Snap Controls
+                CurrentLocationButton(
+                    onClick = {
+                        currentLocation?.let {
+                            explicitCenterPoint = GeoPoint(it.latitude, it.longitude)
+                            forceCenterTrigger = System.currentTimeMillis()
+                        } ?: targetLoc?.let {
+                            explicitCenterPoint = it
+                            forceCenterTrigger = System.currentTimeMillis()
                         }
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    hasTarget = targetLoc != null,
+                    onCenterTarget = {
+                        targetLoc?.let {
+                            explicitCenterPoint = it
+                            forceCenterTrigger = System.currentTimeMillis()
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(bottom = 8.dp, end = 6.dp)
                 )
             }
+        }
 
-            // Centering Button floating on bottom right of the visible map area
-            CurrentLocationButton(
-                onClick = {
-                    currentLocation?.let {
-                        explicitCenterPoint = GeoPoint(it.latitude, it.longitude)
-                        forceCenterTrigger = System.currentTimeMillis()
-                    } ?: targetLoc?.let {
-                        explicitCenterPoint = it
-                        forceCenterTrigger = System.currentTimeMillis()
-                    }
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(bottom = 8.dp, end = 8.dp)
+        // Full-Screen OLED Sleep Dimmer Overlay
+        AnimatedVisibility(
+            visible = isOledSleepMode && isAlarmActive && alarmState !is AlarmState.Ringing,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            OledSleepOverlay(
+                destinationTitle = targetName.ifBlank { "Selected Destination" },
+                distanceText = distanceText,
+                etaText = etaText,
+                approachProgress = approachProgress,
+                onExit = { AppRepository.isOledSleepMode.value = false }
             )
+        }
+
+        // Full-Screen Wake-Up Alert Overlay (Live Geofence Trigger or Test Preview)
+        val ringingState = alarmState as? AlarmState.Ringing
+        AnimatedVisibility(
+            visible = ringingState != null,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            if (ringingState != null) {
+                WakeUpAlertOverlay(
+                    destinationTitle = targetName.ifBlank { "Your Destination" },
+                    distanceText = distanceText,
+                    audioRoutingMode = audioRoutingMode,
+                    isTestPreview = ringingState.isTestPreview,
+                    onDismissAlarm = { stopAllAlarms() },
+                    onSnoozeAlarm = { snoozeActiveAlarm() }
+                )
+            }
         }
     }
 }
@@ -619,7 +751,15 @@ fun LocationAlarmScreen(
 @Composable
 fun StatBox(title: String, value: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(text = title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(text = value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = TelemetryTypography.cardMetric,
+            fontWeight = FontWeight.Bold
+        )
     }
 }

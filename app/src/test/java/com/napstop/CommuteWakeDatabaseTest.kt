@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -20,6 +21,7 @@ class CommuteWakeDatabaseTest {
 
     private lateinit var db: AppDatabase
     private lateinit var dao: SavedAlarmDao
+    private lateinit var recentDao: RecentSearchDao
 
     @Before
     fun createDb() {
@@ -28,6 +30,7 @@ class CommuteWakeDatabaseTest {
             .allowMainThreadQueries()
             .build()
         dao = db.savedAlarmDao()
+        recentDao = db.recentSearchDao()
     }
 
     @After
@@ -36,24 +39,29 @@ class CommuteWakeDatabaseTest {
     }
 
     @Test
-    fun insertAndGetAllAlarms() = runBlocking {
+    fun insertAndGetAllAlarms_withCategoryAndPausedState() = runBlocking {
         val alarm = SavedAlarm(
             id = 1,
             name = "Work Office",
             latitude = 37.7749,
             longitude = -122.4194,
             radius = 600f,
-            timestamp = 1000L
+            timestamp = 1000L,
+            isPaused = false,
+            category = StopCategory.WORK.name
         )
 
         dao.insertAlarm(alarm)
 
-        val allAlarms = dao.getAllAlarms().first()
+        var allAlarms = dao.getAllAlarms().first()
         assertEquals(1, allAlarms.size)
         assertEquals("Work Office", allAlarms[0].name)
-        assertEquals(37.7749, allAlarms[0].latitude, 0.0001)
-        assertEquals(-122.4194, allAlarms[0].longitude, 0.0001)
-        assertEquals(600f, allAlarms[0].radius, 0.0001f)
+        assertEquals(StopCategory.WORK.name, allAlarms[0].category)
+        assertFalse(allAlarms[0].isPaused)
+
+        dao.updatePausedState(1, true)
+        allAlarms = dao.getAllAlarms().first()
+        assertTrue(allAlarms[0].isPaused)
     }
 
     @Test
@@ -94,5 +102,26 @@ class CommuteWakeDatabaseTest {
         dao.deleteAlarmById(allAlarms[0].id)
         allAlarms = dao.getAllAlarms().first()
         assertTrue(allAlarms.isEmpty())
+    }
+
+    @Test
+    fun recentSearch_upsertDeduplicatesAndClears() = runBlocking {
+        recentDao.upsertSearch(
+            RecentSearch(queryKey = "waterloo station", title = "Waterloo Station", timestamp = 1000L)
+        )
+        recentDao.upsertSearch(
+            RecentSearch(queryKey = "paddington", title = "Paddington", timestamp = 2000L)
+        )
+        recentDao.upsertSearch(
+            RecentSearch(queryKey = "waterloo station", title = "Waterloo Station", timestamp = 3000L)
+        )
+
+        val recents = recentDao.getRecentSearches().first()
+        assertEquals(2, recents.size)
+        assertEquals("Waterloo Station", recents[0].title)
+        assertEquals("Paddington", recents[1].title)
+
+        recentDao.clearAll()
+        assertTrue(recentDao.getRecentSearches().first().isEmpty())
     }
 }

@@ -1,26 +1,26 @@
 package com.napstop
 
-import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.location.Location
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
-import android.content.Context
-import android.os.PowerManager
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import com.napstop.util.CommuteFormatters
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,11 +33,11 @@ class LocationAlarmService : Service() {
     private lateinit var fusedLocationClient: FusedLocationProviderClient
     private lateinit var notificationManager: NotificationManager
     private var wakeLock: PowerManager.WakeLock? = null
-    
-    private val channelId = "LocationAlarmChannel"
-    private val alertChannelId = "AlarmAlertChannel"
+
+    private val channelId = "NapStopTrackingChannel"
+    private val alertChannelId = "NapStopAlertChannel"
     private val notificationId = 1
-    
+
     private var isAlarmTriggered = false
 
     override fun onCreate() {
@@ -45,13 +45,16 @@ class LocationAlarmService : Service() {
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
         notificationManager = getSystemService(NotificationManager::class.java)
 
-        // Acquire WakeLock to keep CPU alive during background sleep modes
+        // Acquire partial WakeLock to keep location checks alive during Doze / screen-off naps
         try {
             val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CommuteWake::BackgroundLocationWakeLock").apply {
-                acquire()
+            wakeLock = powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "NapStop::BackgroundLocationWakeLock"
+            ).apply {
+                acquire(4 * 60 * 60 * 1000L) // 4-hour safety timeout
             }
-            Log.d("LocationAlarmService", "Partial WakeLock successfully acquired.")
+            Log.d("LocationAlarmService", "Partial WakeLock acquired.")
         } catch (e: Exception) {
             Log.e("LocationAlarmService", "Failed to acquire WakeLock", e)
         }
@@ -60,7 +63,14 @@ class LocationAlarmService : Service() {
 
         AppRepository.isAlarmActive.onEach { isActive ->
             if (!isActive) {
-                stopSelf() // Stop service when alarm is deactivated
+                isAlarmTriggered = false
+                stopSelf()
+            }
+        }.launchIn(serviceScope)
+
+        AppRepository.alarmState.onEach { state ->
+            if (state is AlarmState.Snoozed) {
+                isAlarmTriggered = false
             }
         }.launchIn(serviceScope)
     }
@@ -71,25 +81,43 @@ class LocationAlarmService : Service() {
         return START_STICKY
     }
 
-    private fun startForegroundService() {
-        val notificationIntent = Intent(this, MainActivity::class.java)
-        val pendingIntent = PendingIntent.getActivity(
-            this, 0, notificationIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        val stopIntent = Intent(this, AlarmStopReceiver::class.java).apply {
-            action = "com.napstop.ACTION_STOP_ALARM"
+    private fun buildMainPendingIntent(): PendingIntent {
+        val notificationIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
-        val stopPendingIntent = PendingIntent.getBroadcast(
-            this, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        return PendingIntent.getActivity(
+            this,
+            0,
+            notificationIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+    }
+
+    private fun buildActionPendingIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(this, AlarmStopReceiver::class.java).apply {
+            this.action = action
+        }
+        return PendingIntent.getBroadcast(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    }
+
+    private fun startForegroundService() {
+        val stopLabel = AppRepository.targetName.value.ifBlank { "your stop" }
 
         val notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Commute Wake is Active")
-            .setContentText("Scanning for your stop...")
+            .setContentTitle("NapStop Active · $stopLabel")
+            .setContentText("Monitoring GPS approach — rest easy")
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentIntent(pendingIntent)
-            .addAction(0, "Stop Alarm", stopPendingIntent)
+            .setContentIntent(buildMainPendingIntent())
+            .addAction(
+                0,
+                "Stop Nap",
+                buildActionPendingIntent(AlarmStopReceiver.ACTION_STOP_ALARM, 1)
+            )
             .setOngoing(true)
             .build()
 
@@ -104,7 +132,7 @@ class LocationAlarmService : Service() {
         override fun onLocationResult(locationResult: LocationResult) {
             val location = locationResult.lastLocation ?: return
             AppRepository.currentLocation.value = location
-            
+
             checkAlarmCondition(location)
             updateNotificationWithDistance(location)
         }
@@ -114,7 +142,7 @@ class LocationAlarmService : Service() {
         val locationRequest = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5000)
             .setMinUpdateIntervalMillis(2000)
             .build()
-        
+
         try {
             fusedLocationClient.requestLocationUpdates(
                 locationRequest,
@@ -131,98 +159,109 @@ class LocationAlarmService : Service() {
         if (!AppRepository.isAlarmActive.value) return
         if (isAlarmTriggered) return
 
+        val settings = AppRepository.currentSettings.value
         val targetLoc = Location("").apply {
             latitude = targetPos.latitude
             longitude = targetPos.longitude
         }
-
         val distanceInMeters = currentLoc.distanceTo(targetLoc)
 
-        // Dynamic Radius Logic
+        // Dynamic radius using user's configured warning buffer minutes
         val customRadius = AppRepository.customRadius.value
-        val newDynamicRadius = if (customRadius != null) {
+        val computedRadius = if (customRadius != null) {
             customRadius
         } else {
-            // We want ~3 minutes of warning.
-            // speed is in m/s. 
             val speed = if (currentLoc.hasSpeed()) currentLoc.speed else 0f
-            val waitTimeSeconds = 180f
-            val minRadius = 500f
-            maxOf(minRadius, speed * waitTimeSeconds)
+            CommuteFormatters.computeDynamicRadius(
+                speedMps = speed,
+                bufferMinutes = settings.autoBufferMinutes
+            )
         }
-        AppRepository.dynamicRadius.value = newDynamicRadius
+        AppRepository.dynamicRadius.value = computedRadius
 
-        if (distanceInMeters <= newDynamicRadius) {
+        val state = AppRepository.alarmState.value
+        if (state is AlarmState.Snoozed) {
+            val snoozeExpired = System.currentTimeMillis() >= state.resumeAtMillis
+            val closerThreshold = state.reducedRadiusMeters ?: (computedRadius * 0.5f)
+            if (snoozeExpired || distanceInMeters <= closerThreshold) {
+                triggerAlarm()
+            }
+            return
+        }
+
+        if (distanceInMeters <= computedRadius) {
             triggerAlarm()
         }
     }
 
     private fun triggerAlarm() {
         isAlarmTriggered = true
-        
-        AlarmController.startAlarm(this)
-        
-        val notificationIntent = Intent(this, MainActivity::class.java)
-        val pendingIntent = PendingIntent.getActivity(
-            this, 0, notificationIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
+        val settings = AppRepository.currentSettings.value
 
-        val stopIntent = Intent(this, AlarmStopReceiver::class.java).apply {
-            action = "com.napstop.ACTION_STOP_ALARM"
-        }
-        val stopPendingIntent = PendingIntent.getBroadcast(
-            this, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
+        AppRepository.triggerRinging(isTestPreview = false)
+        AlarmController.startAlarm(this, settings)
+
+        val stopLabel = AppRepository.targetName.value.ifBlank { "your destination" }
 
         val alertNotification = NotificationCompat.Builder(this, alertChannelId)
-            .setContentTitle("Wake Up!")
-            .setContentText("You are approaching your destination.")
+            .setContentTitle("Wake Up — Approaching $stopLabel")
+            .setContentText("You have entered your NapStop wake-up zone.")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setContentIntent(pendingIntent)
-            .addAction(0, "Stop Alarm", stopPendingIntent)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(buildMainPendingIntent())
+            .addAction(
+                0,
+                "Snooze",
+                buildActionPendingIntent(AlarmStopReceiver.ACTION_SNOOZE_ALARM, 2)
+            )
+            .addAction(
+                0,
+                "Dismiss",
+                buildActionPendingIntent(AlarmStopReceiver.ACTION_STOP_ALARM, 1)
+            )
             .setAutoCancel(true)
             .build()
 
-        notificationManager.notify(2, alertNotification)
+        notificationManager.notify(AlarmStopReceiver.ALERT_NOTIFICATION_ID, alertNotification)
     }
 
     private fun updateNotificationWithDistance(location: Location) {
         val targetPos = AppRepository.targetLocation.value ?: return
         if (!AppRepository.isAlarmActive.value) return
-        
+
+        val settings = AppRepository.currentSettings.value
         val targetLoc = Location("").apply {
             latitude = targetPos.latitude
             longitude = targetPos.longitude
         }
         val distance = location.distanceTo(targetLoc)
-        val rad = AppRepository.dynamicRadius.value
-        
-        val distanceText = if (distance > 1000) {
-            String.format("%.1f km", distance / 1000)
+        val radius = AppRepository.customRadius.value ?: AppRepository.dynamicRadius.value
+        val speed = if (location.hasSpeed()) location.speed else null
+        val etaMinutes = CommuteFormatters.estimateMinutesToTrigger(distance, radius, speed)
+
+        val distanceText = CommuteFormatters.formatDistance(distance, settings.useImperialUnits)
+        val radiusText = CommuteFormatters.formatRadius(radius, settings.useImperialUnits)
+        val etaText = CommuteFormatters.formatEta(etaMinutes, speed != null && speed >= 1.2f)
+        val stopLabel = AppRepository.targetName.value.ifBlank { "Your Stop" }
+
+        val statusSuffix = if (AppRepository.alarmState.value is AlarmState.Snoozed) {
+            "Snoozed"
         } else {
-            String.format("%.0f m", distance)
+            "Trigger at $radiusText"
         }
-
-        val notificationIntent = Intent(this, MainActivity::class.java)
-        val pendingIntent = PendingIntent.getActivity(
-            this, 0, notificationIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        val stopIntent = Intent(this, AlarmStopReceiver::class.java).apply {
-            action = "com.napstop.ACTION_STOP_ALARM"
-        }
-        val stopPendingIntent = PendingIntent.getBroadcast(
-            this, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
 
         val notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Your Stop is $distanceText Away")
-            .setContentText("Triggering at ${rad.toInt()}m | Keep resting safely")
+            .setContentTitle("$stopLabel · $distanceText away ($etaText)")
+            .setContentText("NapStop · $statusSuffix")
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentIntent(pendingIntent)
-            .addAction(0, "Stop Alarm", stopPendingIntent)
+            .setContentIntent(buildMainPendingIntent())
+            .addAction(
+                0,
+                "Stop Nap",
+                buildActionPendingIntent(AlarmStopReceiver.ACTION_STOP_ALARM, 1)
+            )
             .setOngoing(true)
             .build()
 
@@ -233,12 +272,12 @@ class LocationAlarmService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val serviceChannel = NotificationChannel(
                 channelId,
-                "Location Tracking Service",
+                "NapStop Active Tracking",
                 NotificationManager.IMPORTANCE_LOW
             )
             val alertChannel = NotificationChannel(
                 alertChannelId,
-                "Alarm Alerts",
+                "NapStop Wake-Up Alerts",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 setBypassDnd(true)
@@ -253,7 +292,6 @@ class LocationAlarmService : Service() {
         try {
             if (wakeLock?.isHeld == true) {
                 wakeLock?.release()
-                Log.d("LocationAlarmService", "WakeLock successfully released.")
             }
         } catch (e: Exception) {
             Log.e("LocationAlarmService", "Failed to release WakeLock", e)
@@ -262,7 +300,5 @@ class LocationAlarmService : Service() {
         fusedLocationClient.removeLocationUpdates(locationCallback)
     }
 
-    override fun onBind(intent: Intent?): IBinder? {
-        return null
-    }
+    override fun onBind(intent: Intent?): IBinder? = null
 }

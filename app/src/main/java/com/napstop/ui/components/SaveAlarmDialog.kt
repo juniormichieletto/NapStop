@@ -8,15 +8,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.DirectionsTransit
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -39,6 +41,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.napstop.StopCategory
+import com.napstop.util.CommuteFormatters
 
 data class RadiusPreset(
     val label: String,
@@ -46,30 +50,38 @@ data class RadiusPreset(
 )
 
 /**
- * Modern Material 3 Dialog for creating or editing location alarms:
- * - Label text field with clear button.
- * - Live radius badge and fine slider.
- * - Quick radius preset chips (Walking, Standard, Transit, Express).
- * - Clear Save & Cancel action buttons.
+ * Material 3 Dialog for creating or editing saved commute stops with category tags & radius presets.
  */
 @Composable
 fun SaveAlarmDialog(
     initialName: String,
     initialRadius: Float,
     isEditing: Boolean,
+    initialCategory: StopCategory = StopCategory.PIN,
+    useImperialUnits: Boolean = false,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, radius: Float) -> Unit
+    onConfirm: (name: String, radius: Float, category: StopCategory) -> Unit
 ) {
     var name by remember { mutableStateOf(initialName) }
-    var radius by remember { mutableFloatStateOf(initialRadius) }
+    var radius by remember { mutableFloatStateOf(initialRadius.coerceIn(100f, 10000f)) }
+    var selectedCategory by remember { mutableStateOf(initialCategory) }
 
-    val presets = remember {
-        listOf(
-            RadiusPreset("250m", 250f),
-            RadiusPreset("500m", 500f),
-            RadiusPreset("1 km", 1000f),
-            RadiusPreset("2 km", 2000f)
-        )
+    val presets = remember(useImperialUnits) {
+        if (useImperialUnits) {
+            listOf(
+                RadiusPreset("0.2 mi", 322f),
+                RadiusPreset("0.5 mi", 805f),
+                RadiusPreset("1 mi", 1609f),
+                RadiusPreset("2 mi", 3219f)
+            )
+        } else {
+            listOf(
+                RadiusPreset("250 m", 250f),
+                RadiusPreset("500 m", 500f),
+                RadiusPreset("1 km", 1000f),
+                RadiusPreset("2 km", 2000f)
+            )
+        }
     }
 
     AlertDialog(
@@ -84,26 +96,18 @@ fun SaveAlarmDialog(
         },
         title = {
             Text(
-                text = if (isEditing) "Edit Location Alarm" else "Bookmark Location Alarm",
+                text = if (isEditing) "Edit Saved Stop" else "Bookmark Stop",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "Give this stop a friendly name to quickly recall it for your daily commutes.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Alarm Name") },
-                    placeholder = { Text("e.g. Home, Work, Transfer Stop") },
+                    label = { Text("Stop Name") },
+                    placeholder = { Text("e.g. Home, Office, Central Station") },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     trailingIcon = {
@@ -116,16 +120,50 @@ fun SaveAlarmDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
-                // Radius header & badge
+                Text(
+                    text = "Stop Type",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(StopCategory.entries) { category ->
+                        val catIcon = when (category) {
+                            StopCategory.HOME -> Icons.Default.Home
+                            StopCategory.WORK -> Icons.Default.Work
+                            StopCategory.TRANSIT -> Icons.Default.DirectionsTransit
+                            StopCategory.PIN -> Icons.Default.LocationOn
+                        }
+                        FilterChip(
+                            selected = selectedCategory == category,
+                            onClick = { selectedCategory = category },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = catIcon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(category.label) }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Wake-up Radius",
+                        text = "Wake-Up Radius",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -134,7 +172,7 @@ fun SaveAlarmDialog(
                         color = MaterialTheme.colorScheme.primaryContainer
                     ) {
                         Text(
-                            text = "${radius.toInt()} meters",
+                            text = CommuteFormatters.formatRadius(radius, useImperialUnits),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -143,9 +181,8 @@ fun SaveAlarmDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
-                // Radius Slider
                 Slider(
                     value = radius,
                     onValueChange = { radius = it },
@@ -153,21 +190,12 @@ fun SaveAlarmDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Quick Presets
-                Text(
-                    text = "Quick Presets:",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     items(presets) { preset ->
-                        val isSelected = Math.abs(radius - preset.meters) < 25f
+                        val isSelected = Math.abs(radius - preset.meters) < 35f
                         FilterChip(
                             selected = isSelected,
                             onClick = { radius = preset.meters },
@@ -185,11 +213,11 @@ fun SaveAlarmDialog(
             Button(
                 onClick = {
                     val finalName = name.ifBlank { "Saved Stop" }
-                    onConfirm(finalName, radius)
+                    onConfirm(finalName, radius, selectedCategory)
                 },
                 shape = RoundedCornerShape(20.dp)
             ) {
-                Text(if (isEditing) "Save Changes" else "Save Alarm")
+                Text(if (isEditing) "Save Changes" else "Save Stop")
             }
         },
         dismissButton = {

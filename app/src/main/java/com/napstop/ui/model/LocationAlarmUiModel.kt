@@ -1,6 +1,8 @@
 package com.napstop.ui.model
 
 import com.napstop.SavedAlarm
+import com.napstop.StopCategory
+import com.napstop.util.CommuteFormatters
 import org.osmdroid.util.GeoPoint
 
 /**
@@ -13,7 +15,6 @@ enum class GeofenceTrigger(val label: String) {
 
 /**
  * UI representation of a location alarm for presentation in the UI layer.
- * Decouples the presentation layer from the underlying Room database entity.
  */
 data class LocationAlarmUiModel(
     val id: Int = 0,
@@ -21,30 +22,25 @@ data class LocationAlarmUiModel(
     val latitude: Double,
     val longitude: Double,
     val radiusMeters: Int,
+    val category: StopCategory = StopCategory.PIN,
     val trigger: GeofenceTrigger = GeofenceTrigger.ARRIVING,
     val isEnabled: Boolean = true,
     val isCurrentTarget: Boolean = false,
-    val isAlarmActive: Boolean = false
+    val isAlarmActive: Boolean = false,
+    val useImperialUnits: Boolean = false
 ) {
-    /**
-     * Formatted subtitle according to Section 9:
-     * e.g. "300 m · Arriving"
-     */
     val subtitle: String
-        get() = "$radiusMeters m · ${trigger.label}"
+        get() {
+            val formattedRadius = CommuteFormatters.formatRadius(radiusMeters.toFloat(), useImperialUnits)
+            return "$formattedRadius · ${trigger.label}"
+        }
 
     val geoPoint: GeoPoint
         get() = GeoPoint(latitude, longitude)
 
-    /**
-     * Determines whether the alarm is actively monitoring/alerting.
-     */
     val isTriggerActive: Boolean
         get() = isCurrentTarget && isAlarmActive && isEnabled
 
-    /**
-     * Determines whether the alarm is paused/muted.
-     */
     val isPaused: Boolean
         get() = !isEnabled
 }
@@ -55,14 +51,15 @@ data class LocationAlarmUiModel(
 fun SavedAlarm.toUiModel(
     currentTarget: GeoPoint? = null,
     isAlarmActive: Boolean = false,
-    pausedAlarmIds: Set<Int> = emptySet()
+    pausedAlarmIds: Set<Int> = emptySet(),
+    useImperialUnits: Boolean = false
 ): LocationAlarmUiModel {
     val isTarget = currentTarget?.let {
         Math.abs(it.latitude - this.latitude) < 0.0001 &&
-        Math.abs(it.longitude - this.longitude) < 0.0001
+            Math.abs(it.longitude - this.longitude) < 0.0001
     } ?: false
 
-    val isPaused = pausedAlarmIds.contains(this.id)
+    val paused = this.isPaused || pausedAlarmIds.contains(this.id)
 
     return LocationAlarmUiModel(
         id = this.id,
@@ -70,9 +67,11 @@ fun SavedAlarm.toUiModel(
         latitude = this.latitude,
         longitude = this.longitude,
         radiusMeters = this.radius.toInt(),
+        category = StopCategory.fromName(this.category),
         trigger = GeofenceTrigger.ARRIVING,
-        isEnabled = !isPaused,
+        isEnabled = !paused,
         isCurrentTarget = isTarget,
-        isAlarmActive = isTarget && isAlarmActive
+        isAlarmActive = isTarget && isAlarmActive,
+        useImperialUnits = useImperialUnits
     )
 }

@@ -10,6 +10,9 @@ object DatabaseProvider {
     val savedAlarmDao: SavedAlarmDao
         get() = database.savedAlarmDao()
 
+    val recentSearchDao: RecentSearchDao
+        get() = database.recentSearchDao()
+
     fun init(context: Context) {
         if (!::database.isInitialized) {
             database = Room.databaseBuilder(
