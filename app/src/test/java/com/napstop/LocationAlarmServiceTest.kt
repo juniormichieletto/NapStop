@@ -50,4 +50,38 @@ class LocationAlarmServiceTest {
         val distance = currentLocation.distanceTo(target)
         assertTrue("Distance should be less than radius", distance < 1000f)
     }
+
+    @Test
+    fun triggerAlarm_postsFullScreenAlarmNotificationTargetingAlarmWakeActivity() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        AppRepository.targetLocation.value = GeoPoint(51.5492, -0.2215)
+        AppRepository.targetName.value = "Sainsbury's Local"
+        AppRepository.armAlarm(startDistanceMeters = 500f)
+
+        val serviceController = org.robolectric.Robolectric.buildService(LocationAlarmService::class.java)
+            .create()
+        val service = serviceController.get()
+
+        val triggerMethod = LocationAlarmService::class.java.getDeclaredMethod("triggerAlarm")
+        triggerMethod.isAccessible = true
+        triggerMethod.invoke(service)
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val shadowNm = org.robolectric.Shadows.shadowOf(nm)
+        val alertNotification = shadowNm.getNotification(AlarmStopReceiver.ALERT_NOTIFICATION_ID)
+
+        assertTrue("Alert notification should be posted", alertNotification != null)
+        assertEquals(android.app.Notification.CATEGORY_ALARM, alertNotification!!.category)
+        assertTrue("Full-screen intent must be set for lock-screen wake-up", alertNotification.fullScreenIntent != null)
+
+        val shadowPendingIntent = org.robolectric.Shadows.shadowOf(alertNotification.fullScreenIntent)
+        assertEquals(
+            AlarmWakeActivity::class.java.name,
+            shadowPendingIntent.savedIntent.component?.className
+        )
+
+        AlarmController.stopAlarm()
+        AppRepository.disarmAll()
+        serviceController.destroy()
+    }
 }

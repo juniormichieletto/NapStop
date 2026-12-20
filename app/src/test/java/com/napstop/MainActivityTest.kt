@@ -84,7 +84,7 @@ class MainActivityTest {
 
         composeTestRule.onNodeWithTag("active_nap_panel").assertExists()
         composeTestRule.onNodeWithText("Alarm Active").assertExists()
-        composeTestRule.onNodeWithText("Sleep Dimmer").assertExists().assertIsEnabled()
+        composeTestRule.onNodeWithText("Dim Screen").assertExists().assertIsEnabled()
         composeTestRule.onNodeWithText("Stop").assertExists().assertIsEnabled()
     }
 
@@ -160,5 +160,29 @@ class MainActivityTest {
 
         assert(requested)
         assert(settingsOpened)
+    }
+
+    @Test
+    fun reliabilityChecklistSheet_showsFullScreenWakeAlertCheck() {
+        var fullScreenSettingsClicked = false
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                com.napstop.ui.components.ReliabilityChecklistSheet(
+                    hasBackgroundLocation = true,
+                    isIgnoringBatteryOptimizations = true,
+                    canUseFullScreenIntent = false,
+                    onOpenLocationSettings = {},
+                    onOpenBatterySettings = {},
+                    onOpenFullScreenIntentSettings = { fullScreenSettingsClicked = true },
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Full-Screen Wake Alerts").assertExists()
+        composeTestRule.onNodeWithText("Allow").performScrollTo().performClick()
+        assert(fullScreenSettingsClicked)
     }
 }

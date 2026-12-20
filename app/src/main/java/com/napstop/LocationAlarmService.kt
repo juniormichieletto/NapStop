@@ -1,5 +1,7 @@
 package com.napstop
 
+import android.app.Notification
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -35,7 +37,7 @@ class LocationAlarmService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
 
     private val channelId = "NapStopTrackingChannel"
-    private val alertChannelId = "NapStopAlertChannel"
+    private val alertChannelId = "NapStopWakeUpAlarmChannel_v2"
     private val notificationId = 1
 
     private var isAlarmTriggered = false
@@ -89,6 +91,38 @@ class LocationAlarmService : Service() {
             this,
             0,
             notificationIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    }
+
+    private fun buildFullScreenAlarmPendingIntent(): PendingIntent {
+        val wakeIntent = Intent(this, AlarmWakeActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_NO_USER_ACTION or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+        }
+        return PendingIntent.getActivity(
+            this,
+            100,
+            wakeIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    }
+
+    private fun buildFullScreenAlarmPendingIntent(): PendingIntent {
+        val wakeIntent = Intent(this, AlarmWakeActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_NO_USER_ACTION or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+        }
+        return PendingIntent.getActivity(
+            this,
+            100,
+            wakeIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
     }
@@ -203,6 +237,7 @@ class LocationAlarmService : Service() {
         AlarmController.startAlarm(this, settings)
 
         val stopLabel = AppRepository.targetName.value.ifBlank { "your destination" }
+        val fullScreenPendingIntent = buildFullScreenAlarmPendingIntent()
 
         val alertNotification = NotificationCompat.Builder(this, alertChannelId)
             .setContentTitle("Wake Up — Approaching $stopLabel")
@@ -211,7 +246,10 @@ class LocationAlarmService : Service() {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setContentIntent(buildMainPendingIntent())
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setFullScreenIntent(fullScreenPendingIntent, true)
+            .setContentIntent(fullScreenPendingIntent)
             .addAction(
                 0,
                 "Snooze",
@@ -222,7 +260,6 @@ class LocationAlarmService : Service() {
                 "Dismiss",
                 buildActionPendingIntent(AlarmStopReceiver.ACTION_STOP_ALARM, 1)
             )
-            .setAutoCancel(true)
             .build()
 
         notificationManager.notify(AlarmStopReceiver.ALERT_NOTIFICATION_ID, alertNotification)
@@ -281,7 +318,11 @@ class LocationAlarmService : Service() {
                 "NapStop Wake-Up Alerts",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
+                description = "Full-screen wake-up alarms when approaching your stop"
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 setBypassDnd(true)
+                setSound(null, null)
+                enableVibration(false)
             }
             notificationManager.createNotificationChannel(serviceChannel)
             notificationManager.createNotificationChannel(alertChannel)

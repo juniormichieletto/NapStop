@@ -29,6 +29,7 @@ import com.napstop.R
 import com.napstop.util.JourneyTrailRecorder
 import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
@@ -188,6 +189,7 @@ fun MapContent(
     val mapView = remember {
         MapView(context).apply {
             setMultiTouchControls(true)
+            zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
             isTilesScaledToDpi = true
             controller.setZoom(initialZoom)
             val fallbackPoint = initialCenter ?: GeoPoint(40.7527, -73.9772)

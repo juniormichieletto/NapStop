@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -205,7 +206,7 @@ fun ActiveNapPanel(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Sleep Dimmer + Stop Nap Controls
+        // Dim Screen + Stop Controls
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -217,6 +218,7 @@ fun ActiveNapPanel(
                     .height(52.dp)
                     .testTag("oled_sleep_button"),
                 shape = RoundedCornerShape(16.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp),
                 colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     contentColor = MaterialTheme.colorScheme.onSurface
@@ -229,7 +231,7 @@ fun ActiveNapPanel(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Sleep Dimmer",
+                    text = "Dim Screen",
                     style = MaterialTheme.typography.labelLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -243,6 +245,7 @@ fun ActiveNapPanel(
                     .height(52.dp)
                     .testTag("stop_alarm_button"),
                 shape = RoundedCornerShape(16.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError
@@ -256,7 +259,9 @@ fun ActiveNapPanel(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "Stop",
-                    style = MaterialTheme.typography.labelLarge
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

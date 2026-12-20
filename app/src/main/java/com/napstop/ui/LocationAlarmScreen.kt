@@ -22,9 +22,12 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -89,6 +92,8 @@ import com.napstop.ui.model.LocationAlarmUiModel
 import com.napstop.ui.model.toUiModel
 import com.napstop.ui.theme.TelemetryTypography
 import com.napstop.util.CommuteFormatters
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.osmdroid.util.GeoPoint
 
@@ -128,8 +133,11 @@ fun LocationAlarmScreen(
     val recentSearchEntities by mainViewModel.recentSearches.collectAsStateWithLifecycle()
     val userSettings by mainViewModel.userSettings.collectAsStateWithLifecycle()
 
-    // Battery optimization & headphone live status
+    // Battery optimization, full-screen wake alert, & headphone live status
     val powerManager = remember { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
+    val notificationManager = remember {
+        context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    }
     var isIgnoringBatteryOptimizations by remember {
         mutableStateOf(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -140,16 +148,31 @@ fun LocationAlarmScreen(
         )
     }
 
+    var canUseFullScreenIntent by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                notificationManager.canUseFullScreenIntent()
+            } else {
+                true
+            }
+        )
+    }
+
     var headphonesConnected by remember {
         mutableStateOf(AlarmController.areHeadphonesConnected(context))
     }
 
-    // Refresh battery optimization & headphone state on ON_RESUME
+    // Refresh battery optimization, full-screen alert access, & headphone state on ON_RESUME
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 isIgnoringBatteryOptimizations = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     powerManager.isIgnoringBatteryOptimizations(context.packageName)
+                } else {
+                    true
+                }
+                canUseFullScreenIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    notificationManager.canUseFullScreenIntent()
                 } else {
                     true
                 }
@@ -233,6 +256,8 @@ fun LocationAlarmScreen(
     var searchResults by remember { mutableStateOf<List<SearchResult>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
     var displayResults by remember { mutableStateOf(false) }
+    var activeSearchJob by remember { mutableStateOf<Job?>(null) }
+    var activeSearchJob by remember { mutableStateOf<Job?>(null) }
 
     // Modal & dialog state
     var showSettingsSheet by remember { mutableStateOf(false) }
@@ -313,34 +338,82 @@ fun LocationAlarmScreen(
         AlarmController.determineAudioRouting(headphonesConnected, userSettings)
     }
 
-    val pendingReliabilityChecks = remember(hasBackgroundLocation, isIgnoringBatteryOptimizations) {
+    val pendingReliabilityChecks = remember(
+        hasBackgroundLocation,
+        isIgnoringBatteryOptimizations,
+        canUseFullScreenIntent
+    ) {
         var count = 0
         if (!hasBackgroundLocation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) count++
         if (!isIgnoringBatteryOptimizations && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) count++
+        if (!canUseFullScreenIntent && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) count++
         count
     }
 
-    fun performSearch(overrideQuery: String? = null) {
+    fun performSearch(
+        overrideQuery: String? = null,
+        moveCameraToTopResult: Boolean = true,
+        debounceMs: Long = 0L
+    ) {
         val q = (overrideQuery ?: searchQuery).trim()
-        if (q.isNotBlank()) {
-            isSearching = true
-            displayResults = true
+        activeSearchJob?.cancel()
+        if (q.isBlank()) {
+            searchResults = emptyList()
+            isSearching = false
+            return
+        }
+
+        val currentGeo = currentLocation?.let { GeoPoint(it.latitude, it.longitude) }
+        val instantLocal = LocationSearchHelper.buildLocalMatches(
+            query = q,
+            savedAlarms = savedAlarmsEntities,
+            recentSearches = recentSearchEntities,
+            currentLocation = currentGeo
+        )
+        if (instantLocal.isNotEmpty()) {
+            searchResults = instantLocal
+        }
+        displayResults = true
+        if (moveCameraToTopResult) {
             focusManager.clearFocus()
-            coroutineScope.launch {
-                val currentGeo = currentLocation?.let { GeoPoint(it.latitude, it.longitude) }
-                val results = LocationSearchHelper.searchLocation(context, q, currentGeo)
-                searchResults = results
-                isSearching = false
-                if (results.isNotEmpty()) {
-                    val first = results.first()
-                    explicitCenterPoint = first.geoPoint
-                    forceCenterTrigger = System.currentTimeMillis()
-                }
+        }
+
+        activeSearchJob = coroutineScope.launch {
+            if (debounceMs > 0L) {
+                delay(debounceMs)
+            }
+            isSearching = true
+            val results = LocationSearchHelper.searchLocation(
+                context = context,
+                query = q,
+                currentLocation = currentGeo,
+                savedAlarms = savedAlarmsEntities,
+                recentSearches = recentSearchEntities
+            )
+            searchResults = results
+            isSearching = false
+            if (moveCameraToTopResult && results.isNotEmpty()) {
+                val first = results.first()
+                explicitCenterPoint = first.geoPoint
+                forceCenterTrigger = System.currentTimeMillis()
             }
         }
     }
 
     fun startNapAlarm() {
+        val armedTarget = targetLoc
+        val armedName = targetName.trim()
+        if (armedTarget != null &&
+            armedName.isNotBlank() &&
+            !armedName.equals("Pinned Stop", ignoreCase = true)
+        ) {
+            mainViewModel.recordRecentSearch(
+                title = armedName,
+                subtitle = targetSubtitle,
+                latitude = armedTarget.latitude,
+                longitude = armedTarget.longitude
+            )
+        }
         AppRepository.armAlarm(startDistanceMeters = currentDistanceMeters)
         val serviceIntent = Intent(context, LocationAlarmService::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -441,6 +514,7 @@ fun LocationAlarmScreen(
         ReliabilityChecklistSheet(
             hasBackgroundLocation = hasBackgroundLocation,
             isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+            canUseFullScreenIntent = canUseFullScreenIntent,
             onOpenLocationSettings = {
                 try {
                     val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
@@ -458,16 +532,38 @@ fun LocationAlarmScreen(
                     Log.e("LocationAlarmScreen", "Unable to open battery settings", e)
                 }
             },
+            onOpenFullScreenIntentSettings = {
+                try {
+                    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                            data = Uri.fromParts("package", context.packageName, null)
+                        }
+                    } else {
+                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        }
+                    }
+                    context.startActivity(intent)
+                } catch (e: Exception) {
+                    Log.e("LocationAlarmScreen", "Unable to open full-screen alert settings", e)
+                }
+            },
             onDismiss = { showReliabilitySheet = false }
         )
     }
 
     val scaffoldState = rememberBottomSheetScaffoldState()
+    val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val sheetPeekHeight = when {
+        isAlarmActive -> 336.dp
+        targetLoc != null -> 360.dp
+        else -> 216.dp
+    } + navBarBottomPadding
 
     Box(modifier = modifier.fillMaxSize()) {
         BottomSheetScaffold(
             scaffoldState = scaffoldState,
-            sheetPeekHeight = if (isAlarmActive) 296.dp else 248.dp,
+            sheetPeekHeight = sheetPeekHeight,
             sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             sheetContainerColor = MaterialTheme.colorScheme.surface,
             sheetContentColor = MaterialTheme.colorScheme.onSurface,
@@ -630,16 +726,39 @@ fun LocationAlarmScreen(
                 ) {
                     SearchLocationBar(
                         query = searchQuery,
-                        onQueryChange = {
-                            searchQuery = it
-                            if (it.isEmpty()) {
+                        onQueryChange = { newQuery ->
+                            searchQuery = newQuery
+                            if (newQuery.isBlank()) {
+                                activeSearchJob?.cancel()
+                                isSearching = false
                                 searchResults = emptyList()
                             } else {
                                 displayResults = true
+                                val currentGeo = currentLocation?.let {
+                                    GeoPoint(it.latitude, it.longitude)
+                                }
+                                searchResults = LocationSearchHelper.buildLocalMatches(
+                                    query = newQuery,
+                                    savedAlarms = savedAlarmsEntities,
+                                    recentSearches = recentSearchEntities,
+                                    currentLocation = currentGeo
+                                )
+                                if (newQuery.trim().length >= 3) {
+                                    performSearch(
+                                        overrideQuery = newQuery,
+                                        moveCameraToTopResult = false,
+                                        debounceMs = 450L
+                                    )
+                                } else {
+                                    activeSearchJob?.cancel()
+                                    isSearching = false
+                                }
                             }
                         },
-                        onSearch = { performSearch() },
+                        onSearch = { performSearch(moveCameraToTopResult = true, debounceMs = 0L) },
                         onClear = {
+                            activeSearchJob?.cancel()
+                            isSearching = false
                             searchQuery = ""
                             searchResults = emptyList()
                             displayResults = false
@@ -647,10 +766,15 @@ fun LocationAlarmScreen(
                         isSearching = isSearching,
                         searchResults = searchResults,
                         displayResults = displayResults,
+                        useImperialUnits = userSettings.useImperialUnits,
                         recentSearches = recentSearchTitles,
                         onRecentSelected = { selectedQuery ->
                             searchQuery = selectedQuery
-                            performSearch(selectedQuery)
+                            performSearch(
+                                overrideQuery = selectedQuery,
+                                moveCameraToTopResult = true,
+                                debounceMs = 0L
+                            )
                         },
                         onClearRecentSearches = { mainViewModel.clearRecentSearches() },
                         onFocusChanged = { focused ->
@@ -661,9 +785,14 @@ fun LocationAlarmScreen(
                         onOpenSettings = { showSettingsSheet = true },
                         onResultSelected = { result ->
                             if (!isAlarmActive) {
+                                activeSearchJob?.cancel()
+                                isSearching = false
                                 AppRepository.targetLocation.value = result.geoPoint
                                 AppRepository.targetName.value = result.title.ifBlank { result.name }
                                 AppRepository.targetSubtitle.value = result.subtitle
+                                if (result.savedRadiusMeters != null) {
+                                    AppRepository.customRadius.value = result.savedRadiusMeters
+                                }
                                 searchQuery = result.title.ifBlank { result.name }
                                 displayResults = false
                                 mainViewModel.recordRecentSearch(

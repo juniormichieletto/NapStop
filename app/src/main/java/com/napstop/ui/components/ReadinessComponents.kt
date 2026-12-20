@@ -279,8 +279,10 @@ fun ReliabilityStatusPill(
 fun ReliabilityChecklistSheet(
     hasBackgroundLocation: Boolean,
     isIgnoringBatteryOptimizations: Boolean,
+    canUseFullScreenIntent: Boolean = true,
     onOpenLocationSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onOpenFullScreenIntentSettings: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -295,6 +297,7 @@ fun ReliabilityChecklistSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 600.dp)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 28.dp)
                 .navigationBarsPadding()
@@ -350,6 +353,21 @@ fun ReliabilityChecklistSheet(
                 isReady = isIgnoringBatteryOptimizations,
                 actionLabel = "Exempt",
                 onAction = onOpenBatterySettings
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            ChecklistItemRow(
+                icon = Icons.Default.NotificationsActive,
+                title = "Full-Screen Wake Alerts",
+                subtitle = if (canUseFullScreenIntent) {
+                    "Active — wake-up screen opens automatically over your lock screen."
+                } else {
+                    "Allow full-screen alarms so NapStop pops up like a regular alarm clock."
+                },
+                isReady = canUseFullScreenIntent,
+                actionLabel = "Allow",
+                onAction = onOpenFullScreenIntentSettings
             )
         }
     }

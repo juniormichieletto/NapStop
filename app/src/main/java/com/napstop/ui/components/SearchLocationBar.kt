@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tram
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -64,11 +65,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.napstop.SearchResult
+import com.napstop.ui.theme.TelemetryTypography
+import com.napstop.util.CommuteFormatters
 import com.napstop.util.DestinationCategory
 
 /**
  * Midnight Transit Floating Search Bar with integrated Settings trigger, real persisted recent searches,
- * transit-icon results dropdown, and 48dp accessible touch targets.
+ * saved/previous stop badges, proximity distance pills, and 48dp accessible touch targets.
  */
 @Composable
 fun SearchLocationBar(
@@ -80,6 +83,7 @@ fun SearchLocationBar(
     searchResults: List<SearchResult>,
     displayResults: Boolean,
     onResultSelected: (SearchResult) -> Unit,
+    useImperialUnits: Boolean = false,
     recentSearches: List<String> = emptyList(),
     onRecentSelected: (String) -> Unit = {},
     onClearRecentSearches: (() -> Unit)? = null,
@@ -113,12 +117,17 @@ fun SearchLocationBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(56.dp)
-                        .padding(start = 8.dp, end = 4.dp),
+                        .padding(start = 4.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier.size(40.dp),
-                        contentAlignment = Alignment.Center
+                    IconButton(
+                        onClick = {
+                            if (query.isNotBlank()) {
+                                onSearch()
+                                focusManager.clearFocus()
+                            }
+                        },
+                        modifier = Modifier.testTag("search_submit_button")
                     ) {
                         if (isSearching) {
                             CircularProgressIndicator(
@@ -144,7 +153,7 @@ fun SearchLocationBar(
                             .testTag("search_field"),
                         placeholder = {
                             Text(
-                                text = "Search station, stop, or address...",
+                                text = "Search station, stop, or place...",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                                 maxLines = 1,
@@ -281,7 +290,7 @@ fun SearchLocationBar(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             ) {
                 when {
-                    isSearching -> {
+                    isSearching && searchResults.isEmpty() -> {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -296,7 +305,7 @@ fun SearchLocationBar(
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(
-                                text = "Finding transit stops and places...",
+                                text = "Finding nearby stops and places...",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -310,7 +319,7 @@ fun SearchLocationBar(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "No matching stops found.\nTry a station name or nearby street.",
+                                text = "No matching stops found.\nTry a nearby place, station, or street.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -322,6 +331,7 @@ fun SearchLocationBar(
                             items(searchResults) { result ->
                                 SearchResultItem(
                                     result = result,
+                                    useImperialUnits = useImperialUnits,
                                     onClick = {
                                         onResultSelected(result)
                                         focusManager.clearFocus()
@@ -342,6 +352,7 @@ fun SearchLocationBar(
 @Composable
 private fun SearchResultItem(
     result: SearchResult,
+    useImperialUnits: Boolean,
     onClick: () -> Unit
 ) {
     val primaryText = result.title.ifBlank {
@@ -353,17 +364,31 @@ private fun SearchResultItem(
         result.name.split(",").drop(1).joinToString(",").trim().ifBlank { null }
     }
 
-    val iconVector = when (result.category) {
-        DestinationCategory.UNDERGROUND,
-        DestinationCategory.ELIZABETH_LINE,
-        DestinationCategory.DLR,
-        DestinationCategory.TRAIN_STATION -> Icons.Default.DirectionsTransit
-        DestinationCategory.BUS_STOP -> Icons.Default.DirectionsBus
-        DestinationCategory.TRAM_STOP -> Icons.Default.Tram
-        DestinationCategory.CITY -> Icons.Default.LocationCity
-        DestinationCategory.ADDRESS,
-        DestinationCategory.POSTCODE -> Icons.Default.Place
+    val iconVector = when {
+        result.isSavedStop -> Icons.Default.Star
+        result.isRecentStop -> Icons.Default.History
+        result.category in listOf(
+            DestinationCategory.UNDERGROUND,
+            DestinationCategory.ELIZABETH_LINE,
+            DestinationCategory.DLR,
+            DestinationCategory.TRAIN_STATION
+        ) -> Icons.Default.DirectionsTransit
+        result.category == DestinationCategory.BUS_STOP -> Icons.Default.DirectionsBus
+        result.category == DestinationCategory.TRAM_STOP -> Icons.Default.Tram
+        result.category == DestinationCategory.CITY -> Icons.Default.LocationCity
+        result.category in listOf(DestinationCategory.ADDRESS, DestinationCategory.POSTCODE) -> Icons.Default.Place
         else -> Icons.Default.LocationOn
+    }
+
+    val iconContainer = when {
+        result.isSavedStop -> MaterialTheme.colorScheme.secondaryContainer
+        result.isRecentStop -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> MaterialTheme.colorScheme.primaryContainer
+    }
+    val iconTint = when {
+        result.isSavedStop -> MaterialTheme.colorScheme.secondary
+        result.isRecentStop -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.primary
     }
 
     Row(
@@ -377,13 +402,13 @@ private fun SearchResultItem(
             modifier = Modifier
                 .size(36.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
+                .background(iconContainer),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = iconVector,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = iconTint,
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -391,14 +416,41 @@ private fun SearchResultItem(
         Spacer(modifier = Modifier.width(12.dp))
 
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = primaryText,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = primaryText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (result.isSavedStop || result.isRecentStop) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (result.isSavedStop) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.tertiaryContainer
+                        }
+                    ) {
+                        Text(
+                            text = if (result.isSavedStop) "Saved" else "Recent",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (result.isSavedStop) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            },
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
             if (!secondaryText.isNullOrEmpty()) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
@@ -407,6 +459,21 @@ private fun SearchResultItem(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (result.distanceMeters != null) {
+            Spacer(modifier = Modifier.width(10.dp))
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer
+            ) {
+                Text(
+                    text = CommuteFormatters.formatDistance(result.distanceMeters, useImperialUnits),
+                    style = TelemetryTypography.chipMetric,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
         }
