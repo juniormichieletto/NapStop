@@ -257,7 +257,6 @@ fun LocationAlarmScreen(
     var isSearching by remember { mutableStateOf(false) }
     var displayResults by remember { mutableStateOf(false) }
     var activeSearchJob by remember { mutableStateOf<Job?>(null) }
-    var activeSearchJob by remember { mutableStateOf<Job?>(null) }
 
     // Modal & dialog state
     var showSettingsSheet by remember { mutableStateOf(false) }

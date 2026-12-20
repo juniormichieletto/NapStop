@@ -1,7 +1,6 @@
 package com.napstop
 
 import android.app.Notification
-import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -91,22 +90,6 @@ class LocationAlarmService : Service() {
             this,
             0,
             notificationIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-    }
-
-    private fun buildFullScreenAlarmPendingIntent(): PendingIntent {
-        val wakeIntent = Intent(this, AlarmWakeActivity::class.java).apply {
-            addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_NO_USER_ACTION or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP
-            )
-        }
-        return PendingIntent.getActivity(
-            this,
-            100,
-            wakeIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
     }
